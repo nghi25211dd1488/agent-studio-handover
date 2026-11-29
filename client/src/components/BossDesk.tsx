@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../../server/src/actions";
 import {
@@ -29,8 +29,13 @@ import {
 } from '../types/studio';
 import { formatShortDateVi, validateStudioPolicy } from '../utils/studioLogic';
 import { extractGoogleDriveFileId } from '../utils/videoPreview';
-import { InSpaceVideoPlayer } from './InSpaceVideoPlayer';
-import { PopupModal, SlideDrawer } from './SlideDrawer';
+import { SlideDrawer, PopupModal } from './SlideDrawer';
+
+const InSpaceVideoPlayer = lazy(() =>
+  import('./InSpaceVideoPlayer').then((m) => ({
+    default: m.InSpaceVideoPlayer,
+  }))
+);
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -771,19 +776,27 @@ export function BossDesk({
 
                   <div className="space-y-2.5 p-3.5">
                     {art.type === 'video' && (
-                      <InSpaceVideoPlayer
-                        compact
-                        video={{
-                          id: `art-${art.id}`,
-                          episodeNumber: inspectingJob?.episodeNumber ?? 1,
-                          title: art.label,
-                          driveFileId:
-                            extractGoogleDriveFileId(null, art.url) ?? art.id,
-                          driveUrl: art.url,
-                          durationSec: art.previewDurationSec ?? 2000,
-                          loudnessLufs: -17.1,
-                        }}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="flex aspect-video items-center justify-center rounded-xl bg-slate-950 text-xs text-slate-300">
+                            Đang nạp trình phát video...
+                          </div>
+                        }
+                      >
+                        <InSpaceVideoPlayer
+                          compact
+                          video={{
+                            id: `art-${art.id}`,
+                            episodeNumber: inspectingJob?.episodeNumber ?? 1,
+                            title: art.label,
+                            driveFileId:
+                              extractGoogleDriveFileId(null, art.url) ?? art.id,
+                            driveUrl: art.url,
+                            durationSec: art.previewDurationSec ?? 2000,
+                            loudnessLufs: -17.1,
+                          }}
+                        />
+                      </Suspense>
                     )}
                     {art.type === 'audio_preview' && (
                       <audio

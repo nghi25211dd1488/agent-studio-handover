@@ -1,8 +1,7 @@
 /* Design system ported from the UI team's repo (src/index.css, commit
    91c0976): Be Vietnam Pro / Plus Jakarta Sans / JetBrains Mono, and the
    class-based `.dark` variant the repo components use via `dark:`.
-   The Space semantic tokens below stay for the widget view. */
-@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap');
+   Fonts load asynchronously via index.html (non-blocking). */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 

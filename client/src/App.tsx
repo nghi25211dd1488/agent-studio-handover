@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   addDispatch,
   addJobMessage,
@@ -7,11 +15,14 @@ import {
   bumpJobProgress,
   checkResourceHealth,
   deleteDispatch,
+  fetchBootstrapIfChanged,
   getBackendEngineMetrics,
   getPromptRouterConfig,
   getStudio,
   promoteDispatch,
   raiseQuestion,
+  readInitialStudioBootstrap,
+  registerVideo,
   requestRevision,
   resetPromptRouterDefaults,
   runAutomationCycle,
@@ -28,17 +39,10 @@ import {
   type SimulationFaultPreset,
 } from './api/studioActions';
 import { BossDesk } from './components/BossDesk';
-import { BriefIntakeDesk } from './components/BriefIntakeDesk';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { DispatchBoard, type BoardFilter } from './components/DispatchBoard';
+import type { BoardFilter } from './components/DispatchBoard';
 import { LobbyOverview } from './components/LobbyOverview';
 import { OfficeFloorPlan } from './components/OfficeFloorPlan';
 import { PriorityToastStack } from './components/PriorityToastStack';
-import { PromptRouterStudio } from './components/PromptRouterStudio';
-import {
-  AUTO_HEALTH_REFRESH_INTERVAL_MS,
-  ResourceRoom,
-} from './components/ResourceRoom';
 import { SlideDrawer } from './components/SlideDrawer';
 import { StudioFooter } from './components/StudioFooter';
 import { StudioHeader, type StudioViewTab } from './components/StudioHeader';
@@ -49,7 +53,36 @@ import type {
   PolicyViolation,
   RoleKey,
   StudioData,
+  VideoEntry,
 } from './types/studio';
+
+const AUTO_HEALTH_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+
+const BriefIntakeDesk = lazy(() =>
+  import('./components/BriefIntakeDesk').then((m) => ({
+    default: m.BriefIntakeDesk,
+  }))
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/CommandPaletteModal').then((m) => ({
+    default: m.CommandPaletteModal,
+  }))
+);
+const DispatchBoard = lazy(() =>
+  import('./components/DispatchBoard').then((m) => ({
+    default: m.DispatchBoard,
+  }))
+);
+const PromptRouterStudio = lazy(() =>
+  import('./components/PromptRouterStudio').then((m) => ({
+    default: m.PromptRouterStudio,
+  }))
+);
+const ResourceRoom = lazy(() =>
+  import('./components/ResourceRoom').then((m) => ({
+    default: m.ResourceRoom,
+  }))
+);
 import {
   computeDaysUntilExpiry,
   computePipelineAnalytics,
@@ -105,8 +138,11 @@ const EMPTY_STUDIO: StudioData = {
 };
 
 export function App() {
-  const [studio, setStudio] = useState<StudioData | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const initialBootstrap = useMemo(() => readInitialStudioBootstrap(), []);
+  const [studio, setStudio] = useState<StudioData | null>(
+    () => initialBootstrap?.studio ?? null
+  );
+  const [isLoading, setIsLoading] = useState(() => !initialBootstrap);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Focused 4-workspace tab navigation (defaults to Boss Desk — Bàn Chủ)
@@ -124,13 +160,18 @@ export function App() {
   const [isRunningCycle, setIsRunningCycle] = useState(false);
   const [isAuditingQa, setIsAuditingQa] = useState(false);
   const runningCycleRef = useRef(false);
+  const bootstrapEtagRef = useRef<string | null>(
+    initialBootstrap?.etag ?? null
+  );
   const [renderProfile, setRenderProfile] =
     useState<RenderSpeedProfile>('turbo_parallel');
   const [backendMetrics, setBackendMetrics] =
-    useState<BackendEngineMetrics | null>(null);
+    useState<BackendEngineMetrics | null>(
+      () => initialBootstrap?.metrics ?? null
+    );
   const [routerConfig, setRouterConfig] =
     useState<PromptRouterConfigResponse | null>(null);
-  const [isLoadingRouterConfig, setIsLoadingRouterConfig] = useState(true);
+  const [isLoadingRouterConfig, setIsLoadingRouterConfig] = useState(false);
   const [automationPolicy, setAutomationPolicy] = useState<AutomationPolicy>(
     DEFAULT_AUTOMATION_POLICY
   );
@@ -141,8 +182,12 @@ export function App() {
   );
   const [toasts, setToasts] = useState<PriorityToast[]>([]);
   const isToastPausedRef = useRef(false);
-  const prevStudioRef = useRef<StudioData | null>(null);
-  const prevMetricsRef = useRef<BackendEngineMetrics | null>(null);
+  const prevStudioRef = useRef<StudioData | null>(
+    initialBootstrap?.studio ?? null
+  );
+  const prevMetricsRef = useRef<BackendEngineMetrics | null>(
+    initialBootstrap?.metrics ?? null
+  );
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
     return document.documentElement.classList.contains('dark');
@@ -262,7 +307,7 @@ export function App() {
     async (isManualRefresh = false) => {
       if (isManualRefresh) {
         setIsRefreshing(true);
-      } else {
+      } else if (!prevStudioRef.current) {
         setIsLoading(true);
       }
 
@@ -270,7 +315,9 @@ export function App() {
         const [data, metrics, router] = await Promise.all([
           getStudio(),
           getBackendEngineMetrics({ renderProfile }).catch(() => null),
-          getPromptRouterConfig().catch(() => null),
+          isManualRefresh || activeTab === 'router'
+            ? getPromptRouterConfig().catch(() => null)
+            : Promise.resolve(null),
         ]);
         applyStudioSnapshot(data, metrics);
         if (router) setRouterConfig(router);
@@ -299,22 +346,54 @@ export function App() {
         setIsRefreshing(false);
       }
     },
-    [renderProfile, applyStudioSnapshot, showNotice, pushToast]
+    [renderProfile, activeTab, applyStudioSnapshot, showNotice, pushToast]
   );
 
+  // Skip initial network waterfall when SSR bootstrap already hydrated Frame 1
+  const didInitialMountRef = useRef(false);
   useEffect(() => {
+    if (!didInitialMountRef.current) {
+      didInitialMountRef.current = true;
+      if (initialBootstrap) {
+        return;
+      }
+    }
     void loadStudio(false);
-  }, [loadStudio]);
+  }, [initialBootstrap, loadStudio]);
 
-  // Closed-loop live board polling every 5 seconds
+  // Lazy-fetch Prompt Router configuration only when visiting Prompt Router tab
+  useEffect(() => {
+    if (activeTab !== 'router' || routerConfig) return;
+    let cancelled = false;
+    setIsLoadingRouterConfig(true);
+    void getPromptRouterConfig()
+      .then((cfg) => {
+        if (!cancelled) setRouterConfig(cfg);
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRouterConfig(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, routerConfig]);
+
+  // Visibility-aware ETag polling every 5 seconds (HTTP 304 = 0 bytes when unchanged)
   useEffect(() => {
     let cancelled = false;
     const intervalId = window.setInterval(() => {
       if (runningCycleRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       void (async () => {
         try {
-          const data = await getStudio();
-          if (!cancelled) applyStudioSnapshot(data);
+          const result = await fetchBootstrapIfChanged(bootstrapEtagRef.current);
+          if (!cancelled && result.changed) {
+            bootstrapEtagRef.current = result.etag;
+            applyStudioSnapshot(result.studio, result.metrics);
+          }
         } catch {
           // Keep showing the last good snapshot.
         }
@@ -968,8 +1047,13 @@ export function App() {
     [jobs, questions, approvals]
   );
   const flowSummary = useMemo(
-    () => computeDepartmentFlowSummary(currentStudio, automationPolicy),
-    [currentStudio, automationPolicy]
+    () =>
+      computeDepartmentFlowSummary(
+        currentStudio,
+        automationPolicy,
+        backendMetrics
+      ),
+    [currentStudio, automationPolicy, backendMetrics]
   );
 
   const pendingApprovalCount = useMemo(
@@ -1004,6 +1088,39 @@ export function App() {
     });
   };
 
+  const handleUpdateVideoSource = useCallback(
+    async (
+      video: VideoEntry,
+      next: {
+        driveFileId: string;
+        driveUrl: string;
+        durationSec?: number | null;
+        sizeBytes?: number | null;
+      }
+    ) => {
+      const updatedStudio = await registerVideo({
+        episodeNumber: video.episodeNumber,
+        title: video.title,
+        driveFileId: next.driveFileId,
+        driveUrl: next.driveUrl,
+        durationSec: next.durationSec ?? video.durationSec ?? undefined,
+        sizeBytes: next.sizeBytes ?? video.sizeBytes ?? undefined,
+        loudnessLufs: video.loudnessLufs ?? undefined,
+        completedAt: video.completedAt ?? new Date().toISOString(),
+        jobId: video.jobId ?? undefined,
+      });
+      bootstrapEtagRef.current = null;
+      applyStudioSnapshot(updatedStudio);
+      pushToast({
+        priority: 'success',
+        category: 'general',
+        title: `Đã cập nhật nguồn video Tập #${String(video.episodeNumber).padStart(3, '0')}`,
+        message: 'Đã lưu link Google Drive / MP4 mới vào Kho Video và sẵn sàng phát ngay.',
+      });
+    },
+    [applyStudioSnapshot, pushToast]
+  );
+
   return (
     <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-clip bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
       <StudioHeader
@@ -1025,29 +1142,35 @@ export function App() {
         onJumpToMessages={() => setActiveTab('dispatch')}
       />
 
-      <CommandPaletteModal
-        isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
-        jobs={jobs}
-        dispatches={dispatches}
-        resources={resources}
-        approvals={approvals}
-        questions={questions}
-        isAutoPilotActive={isAutoPilotActive}
-        onToggleAutoPilot={() => setIsAutoPilotActive((prev) => !prev)}
-        onRunSingleAutoPilotStep={() => void handleRunSingleAutoPilotStep()}
-        onNavigateTab={setActiveTab}
-        onOpenBriefDrawer={() => setIsBriefDrawerOpen(true)}
-        onOpenResourceDrawer={() => setIsResourceDrawerOpen(true)}
-        onFilterBySeat={(roleKey) => {
-          setRoleFilter(roleKey);
-          setBoardFilter('all');
-          setActiveTab('dispatch');
-        }}
-        onBumpJobProgress={(jobId) => void handleBumpJobProgress(jobId)}
-        onQuickApprove={handleQuickApproveFromPalette}
-        onCheckResourceHealth={() => void handleCheckResourceHealth()}
-      />
+      {isCommandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            isOpen={isCommandPaletteOpen}
+            onClose={() => setIsCommandPaletteOpen(false)}
+            jobs={jobs}
+            dispatches={dispatches}
+            resources={resources}
+            approvals={approvals}
+            questions={questions}
+            isAutoPilotActive={isAutoPilotActive}
+            onToggleAutoPilot={() => setIsAutoPilotActive((prev) => !prev)}
+            onRunSingleAutoPilotStep={() =>
+              void handleRunSingleAutoPilotStep()
+            }
+            onNavigateTab={setActiveTab}
+            onOpenBriefDrawer={() => setIsBriefDrawerOpen(true)}
+            onOpenResourceDrawer={() => setIsResourceDrawerOpen(true)}
+            onFilterBySeat={(roleKey) => {
+              setRoleFilter(roleKey);
+              setBoardFilter('all');
+              setActiveTab('dispatch');
+            }}
+            onBumpJobProgress={(jobId) => void handleBumpJobProgress(jobId)}
+            onQuickApprove={handleQuickApproveFromPalette}
+            onCheckResourceHealth={() => void handleCheckResourceHealth()}
+          />
+        </Suspense>
+      )}
 
       <SlideDrawer
         isOpen={isBriefDrawerOpen}
@@ -1056,12 +1179,20 @@ export function App() {
         subtitle="Gửi brief vào hàng chờ và chọn chuỗi bàn giao Agent A → B"
         testId="brief-intake-drawer"
       >
-        <BriefIntakeDesk
-          dispatches={dispatches}
-          onAddDispatch={handleAddDispatch}
-          onPromoteDispatch={handlePromoteDispatch}
-          onDeleteDispatch={handleDeleteDispatch}
-        />
+        {isBriefDrawerOpen && (
+          <Suspense
+            fallback={
+              <div className="h-40 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+            }
+          >
+            <BriefIntakeDesk
+              dispatches={dispatches}
+              onAddDispatch={handleAddDispatch}
+              onPromoteDispatch={handlePromoteDispatch}
+              onDeleteDispatch={handleDeleteDispatch}
+            />
+          </Suspense>
+        )}
       </SlideDrawer>
 
       <SlideDrawer
@@ -1071,11 +1202,19 @@ export function App() {
         subtitle={`${resources.length} nhà cung cấp AI · Tự động kiểm tra mỗi 60 phút`}
         testId="resource-room-drawer"
       >
-        <ResourceRoom
-          resources={resources}
-          lastSyncAt={lastHealthSyncAt}
-          onCheckResourceHealth={handleCheckResourceHealth}
-        />
+        {isResourceDrawerOpen && (
+          <Suspense
+            fallback={
+              <div className="h-40 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+            }
+          >
+            <ResourceRoom
+              resources={resources}
+              lastSyncAt={lastHealthSyncAt}
+              onCheckResourceHealth={handleCheckResourceHealth}
+            />
+          </Suspense>
+        )}
       </SlideDrawer>
 
       <PriorityToastStack
@@ -1153,56 +1292,73 @@ export function App() {
               videos={videos}
               compact
               onOpenFullVault={() => setActiveTab('videos')}
+              onUpdateVideoSource={handleUpdateVideoSource}
             />
           </div>
         ) : activeTab === 'router' ? (
-          <PromptRouterStudio
-            departments={routerConfig?.departments ?? []}
-            guardrails={routerConfig?.guardrails ?? []}
-            profiles={routerConfig?.profiles ?? []}
-            multiThreadHealth={
-              routerConfig?.multiThreadHealth ??
-              backendMetrics?.multiThreadHealth ??
-              null
+          <Suspense
+            fallback={
+              <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
             }
-            backendMetrics={backendMetrics}
-            jobs={jobs}
-            renderProfile={renderProfile}
-            isLoadingConfig={isLoadingRouterConfig}
-            isRunningCycle={isRunningCycle}
-            isAuditingQa={isAuditingQa}
-            onSaveProfile={handleSaveAgentPromptProfile}
-            onResetDefaults={handleResetPromptRouterDefaults}
-            onRunSimulation={handleSimulatePromptRoute}
-            onRunSixLaneWave={handleRunSmartBatchCycle}
-            onRunPrecisionAudit={handleRunPrecisionAudit}
-          />
+          >
+            <PromptRouterStudio
+              departments={routerConfig?.departments ?? []}
+              guardrails={routerConfig?.guardrails ?? []}
+              profiles={routerConfig?.profiles ?? []}
+              multiThreadHealth={
+                routerConfig?.multiThreadHealth ??
+                backendMetrics?.multiThreadHealth ??
+                null
+              }
+              backendMetrics={backendMetrics}
+              jobs={jobs}
+              renderProfile={renderProfile}
+              isLoadingConfig={isLoadingRouterConfig}
+              isRunningCycle={isRunningCycle}
+              isAuditingQa={isAuditingQa}
+              onSaveProfile={handleSaveAgentPromptProfile}
+              onResetDefaults={handleResetPromptRouterDefaults}
+              onRunSimulation={handleSimulatePromptRoute}
+              onRunSixLaneWave={handleRunSmartBatchCycle}
+              onRunPrecisionAudit={handleRunPrecisionAudit}
+            />
+          </Suspense>
         ) : activeTab === 'videos' ? (
-          <VideoVault videos={videos} />
-        ) : activeTab === 'dispatch' ? (
-          <DispatchBoard
-            jobs={jobs}
-            messages={messages}
-            approvals={approvals}
-            activeFilter={boardFilter}
-            onChangeFilter={setBoardFilter}
-            selectedRoleFilter={roleFilter}
-            onChangeRoleFilter={setRoleFilter}
-            onUpdateJobStatus={(id, status) =>
-              void handleUpdateJobStatus(id, status)
-            }
-            onBumpJobProgress={(id) => void handleBumpJobProgress(id)}
-            onSubmitForApproval={handleSubmitForApproval}
-            onRaiseQuestion={handleRaiseQuestion}
-            onUpdateJobQaViolations={handleTogglePolicyViolationPreview}
-            onAddJobMessage={handleAddJobMessage}
+          <VideoVault
+            videos={videos}
+            onUpdateVideoSource={handleUpdateVideoSource}
           />
+        ) : activeTab === 'dispatch' ? (
+          <Suspense
+            fallback={
+              <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+            }
+          >
+            <DispatchBoard
+              jobs={jobs}
+              messages={messages}
+              approvals={approvals}
+              activeFilter={boardFilter}
+              onChangeFilter={setBoardFilter}
+              selectedRoleFilter={roleFilter}
+              onChangeRoleFilter={setRoleFilter}
+              onUpdateJobStatus={(id, status) =>
+                void handleUpdateJobStatus(id, status)
+              }
+              onBumpJobProgress={(id) => void handleBumpJobProgress(id)}
+              onSubmitForApproval={handleSubmitForApproval}
+              onRaiseQuestion={handleRaiseQuestion}
+              onUpdateJobQaViolations={handleTogglePolicyViolationPreview}
+              onAddJobMessage={handleAddJobMessage}
+            />
+          </Suspense>
         ) : (
           <OfficeFloorPlan
             jobs={jobs}
             presences={presences}
             questions={questions}
             isDark={isDark}
+            eager3D
           />
         )}
       </main>

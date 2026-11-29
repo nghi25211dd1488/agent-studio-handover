@@ -647,6 +647,22 @@ export async function ensureProductionDatabaseReady(
 
   // Enrich the initial jobs with rich preview text & Jev rulings
   const allJobs = await studioDb.select().from(schema.jobs);
+  const doneJobs = allJobs.filter(
+    (j) => j.status === "done" && j.slug !== "ep2-vi-script"
+  );
+  // Seed historical revision outcomes on completed episodes without pending approvals:
+  // 3 episodes cleanly resolved within the 1-round auto-revision limit,
+  // 1 episode escalated for manual Boss intervention after round 1.
+  for (let i = 0; i < Math.min(4, doneJobs.length); i += 1) {
+    const doneJob = doneJobs[i]!;
+    if ((doneJob.revisionCount ?? 0) === 0) {
+      await studioDb
+        .update(schema.jobs)
+        .set({ revisionCount: i < 3 ? 1 : 2 })
+        .where({ queryChunks: [schema.jobs.id, { value: doneJob.id }] });
+    }
+  }
+
   const ep2ViJob = allJobs.find((j) => j.slug === "ep2-vi-script");
   const ep1ViJob = allJobs.find((j) => j.slug === "ep1-vi-produce");
   const ep2En = allJobs.find((j) => j.slug === "ep-002-en");

@@ -204,6 +204,7 @@ export function StudioHeader({
               type="button"
               onClick={onOpenBriefDrawer}
               data-testid="btn-open-brief-drawer"
+              aria-label="Giao việc mới"
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-2.5 text-xs font-semibold whitespace-nowrap text-white shadow-2xs transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

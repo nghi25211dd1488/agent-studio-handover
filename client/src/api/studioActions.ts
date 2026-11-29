@@ -916,3 +916,92 @@ export async function simulatePromptRoute(params: {
   });
   return res.simulation as PromptRouteSimulationResult;
 }
+
+export interface HydratedStudioBootstrap {
+  revision: number;
+  etag: string;
+  studio: StudioData;
+  metrics: BackendEngineMetrics | null;
+}
+
+/**
+ * Synchronously reads server-injected `window.__AGENT_STUDIO_BOOTSTRAP__` on Frame 1
+ * so React renders live dashboard data immediately with zero initial API waterfall.
+ */
+export function readInitialStudioBootstrap(): HydratedStudioBootstrap | null {
+  if (typeof window === 'undefined') return null;
+  const raw = (
+    window as unknown as {
+      __AGENT_STUDIO_BOOTSTRAP__?: {
+        revision?: number;
+        etag?: string;
+        studio?: BackendStudio;
+        metrics?: BackendEngineMetrics | null;
+      };
+    }
+  ).__AGENT_STUDIO_BOOTSTRAP__;
+
+  if (!raw || !raw.studio || !Array.isArray(raw.studio.jobs)) {
+    return null;
+  }
+
+  try {
+    return {
+      revision: typeof raw.revision === 'number' ? raw.revision : 1,
+      etag: typeof raw.etag === 'string' ? raw.etag : '',
+      studio: mapStudio(raw.studio),
+      metrics: raw.metrics ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Polls `/api/bootstrap` with ETag (`If-None-Match`) so unchanged studio snapshots
+ * return HTTP 304 (0-byte body) for ultra-low latency and mobile battery efficiency.
+ */
+export async function fetchBootstrapIfChanged(
+  currentEtag: string | null
+): Promise<
+  | { changed: false }
+  | {
+      changed: true;
+      etag: string;
+      studio: StudioData;
+      metrics: BackendEngineMetrics | null;
+    }
+> {
+  const headers: Record<string, string> = {};
+  if (currentEtag) {
+    headers['If-None-Match'] = currentEtag;
+  }
+  const res = await fetch('/api/bootstrap', {
+    method: 'GET',
+    headers,
+    cache: 'no-cache',
+  });
+  if (res.status === 304) {
+    return { changed: false };
+  }
+  if (!res.ok) {
+    throw new Error(`Bootstrap sync failed (${res.status})`);
+  }
+  const payload = (await res.json()) as {
+    data?: {
+      etag?: string;
+      studio?: BackendStudio;
+      metrics?: BackendEngineMetrics | null;
+    };
+  };
+  if (!payload?.data?.studio) {
+    throw new Error('Dữ liệu đồng bộ Studio không hợp lệ.');
+  }
+  return {
+    changed: true,
+    etag: payload.data.etag ?? res.headers.get('ETag') ?? '',
+    studio: mapStudio(payload.data.studio),
+    metrics: payload.data.metrics ?? null,
+  };
+}
+

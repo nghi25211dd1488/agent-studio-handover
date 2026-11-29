@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   Layers,
   Pause,
   Play,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -35,7 +36,11 @@ import type {
   AutomationPolicy,
   ClosedLoopFlowSummary,
 } from '../utils/workflowEngine';
-import { RenderSpeedChartPanel } from './RenderSpeedChartPanel';
+const RenderSpeedChartPanel = lazy(() =>
+  import('./RenderSpeedChartPanel').then((m) => ({
+    default: m.RenderSpeedChartPanel,
+  }))
+);
 import { SlideDrawer } from './SlideDrawer';
 import { StatusBadge } from './StatusBadge';
 
@@ -151,6 +156,31 @@ export function LobbyOverview({
   isDark = false,
 }: LobbyOverviewProps) {
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
+  const [mountCharts, setMountCharts] = useState(false);
+
+  // Hydrate heavy Recharts bundle strictly after first paint so DOMContentLoaded & load stay sub-0.5s
+  useEffect(() => {
+    let cancelled = false;
+    const activate = () => {
+      if (!cancelled) setMountCharts(true);
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(activate, { timeout: 350 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(activate, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const displayedLogs: AutomationLogEntry[] =
     automationLog.length > 0
@@ -443,7 +473,7 @@ export function LobbyOverview({
                 type="button"
                 onClick={() => setIsAnalyticsOpen(true)}
                 data-testid="backend-inline-metrics"
-                className="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-600 tabular-nums transition-colors hover:text-[#1E3A5F] dark:text-slate-300 dark:hover:text-sky-300"
+                className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-left font-mono text-[11px] text-slate-600 tabular-nums transition-colors hover:text-[#1E3A5F] dark:text-slate-300 dark:hover:text-sky-300"
               >
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
@@ -467,16 +497,144 @@ export function LobbyOverview({
               </button>
             )}
           </div>
+
+          {/* Dedicated Auto-Revision (1-Round Limit) vs Manual Intervention Ratio Section */}
+          <div
+            data-testid="flow-auto-revision-section"
+            className="flex flex-col gap-2 border-t border-slate-200/80 pt-2.5 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800/80"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                <RefreshCw
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                <span>Tự sửa 1 vòng vs Can thiệp thủ công</span>
+              </span>
+
+              <span
+                aria-hidden="true"
+                className="text-slate-300 dark:text-slate-700"
+              >
+                ·
+              </span>
+
+              <span
+                data-testid="auto-revision-ratio-label"
+                className="font-mono font-bold text-slate-900 tabular-nums dark:text-slate-100"
+              >
+                Tỷ lệ {flowSummary.autoRevisionSummary.ratioLabel}
+              </span>
+
+              <span
+                aria-hidden="true"
+                className="text-slate-300 dark:text-slate-700"
+              >
+                ·
+              </span>
+
+              <span
+                data-testid="auto-revision-success-count"
+                className="font-mono font-semibold text-emerald-700 tabular-nums dark:text-emerald-400"
+              >
+                Tự sửa đạt (≤{flowSummary.autoRevisionSummary.maxAutoRevisionRounds} vòng):{' '}
+                {flowSummary.autoRevisionSummary.autoRevisedSuccessCount} (
+                {flowSummary.autoRevisionSummary.autoRevisedPercent}%)
+              </span>
+
+              <span
+                aria-hidden="true"
+                className="text-slate-300 dark:text-slate-700"
+              >
+                ·
+              </span>
+
+              <span
+                data-testid="manual-intervention-count"
+                className="font-mono font-semibold text-amber-700 tabular-nums dark:text-amber-400"
+              >
+                Can thiệp thủ công (&gt;
+                {flowSummary.autoRevisionSummary.maxAutoRevisionRounds} vòng / chặn QA):{' '}
+                {flowSummary.autoRevisionSummary.manualInterventionCount} (
+                {flowSummary.autoRevisionSummary.manualInterventionPercent}%)
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-3">
+              {/* Dual-segment ratio progress bar */}
+              <div
+                data-testid="auto-revision-ratio-bar"
+                role="img"
+                aria-label={`Tự sửa thành công ${flowSummary.autoRevisionSummary.autoRevisedPercent}%, cần can thiệp thủ công ${flowSummary.autoRevisionSummary.manualInterventionPercent}%`}
+                className="flex h-2 w-36 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+              >
+                {flowSummary.autoRevisionSummary.totalEvaluatedCount > 0 ? (
+                  <>
+                    <div
+                      className="h-full bg-emerald-600 transition-all dark:bg-emerald-500"
+                      style={{
+                        width: `${flowSummary.autoRevisionSummary.autoRevisedPercent}%`,
+                      }}
+                    />
+                    <div
+                      className="h-full bg-amber-500 transition-all dark:bg-amber-400"
+                      style={{
+                        width: `${flowSummary.autoRevisionSummary.manualInterventionPercent}%`,
+                      }}
+                    />
+                  </>
+                ) : (
+                  <div className="h-full w-full bg-slate-300 dark:bg-slate-700" />
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="btn-inspect-revision-flow"
+                onClick={() => setIsAnalyticsOpen(true)}
+                className="text-[11px] font-medium whitespace-nowrap text-[#1E3A5F] transition-colors hover:underline dark:text-sky-400"
+              >
+                Xem chi tiết QA
+              </button>
+            </div>
+          </div>
         </div>
 
-        {/* Real-Time Render Speed & 3-Mode Comparison Visualization (Recharts) */}
-        <RenderSpeedChartPanel
-          renderProfile={renderProfile}
-          backendMetrics={backendMetrics}
-          activeProductionLanes={flowSummary.parallelProductionBusy}
-          isDark={isDark}
-          onChangeRenderProfile={onChangeRenderProfile}
-        />
+        {/* Real-Time Render Speed & 3-Mode Comparison Visualization (Idle-Hydrated Lazy Recharts) */}
+        {mountCharts ? (
+          <Suspense
+            fallback={
+              <div className="min-h-[290px] border-t border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <div className="h-5 w-48 animate-pulse rounded bg-slate-100 dark:bg-slate-800" />
+                <div className="mt-4 h-48 animate-pulse rounded-lg bg-slate-50 dark:bg-slate-950/60" />
+              </div>
+            }
+          >
+            <RenderSpeedChartPanel
+              renderProfile={renderProfile}
+              backendMetrics={backendMetrics}
+              activeProductionLanes={flowSummary.parallelProductionBusy}
+              isDark={isDark}
+              onChangeRenderProfile={onChangeRenderProfile}
+            />
+          </Suspense>
+        ) : (
+          <div
+            data-testid="render-speed-chart-placeholder"
+            className="min-h-[290px] border-t border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Tốc độ dựng &amp; So sánh chế độ
+              </span>
+              <span className="font-mono tabular-nums">
+                {backendMetrics?.renderSpeed.speedupFactor ?? 3.45}× (~
+                {backendMetrics?.renderSpeed.optimizedMinPerEp ?? 5.4}p/tập)
+              </span>
+            </div>
+            <div className="mt-4 h-48 rounded-lg bg-slate-50 dark:bg-slate-950/60" />
+          </div>
+        )}
       </section>
 
       {/* Pipeline Topology, Automation Policy & Live Execution Log Drawer */}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCompliantHandoffBrief,
+  computeAutoRevisionOutcomeSummary,
   computeDepartmentFlowSummary,
   DEFAULT_AUTOMATION_POLICY,
   pickLeastLoadedLane,
@@ -16,10 +17,13 @@ import {
 } from '../scene/officeLayout';
 import {
   buildDriveEmbedPreviewUrl,
+  buildDriveStreamProxyUrl,
   buildEpisodeChapterTimeline,
   extractGoogleDriveFileId,
   findActiveChapter,
   formatTimecodeMmSs,
+  isSyntheticDriveFileId,
+  parseUserVideoLink,
   resolveInSpaceVideoSources,
 } from './videoPreview';
 import type { Job, RoleKey, StudioData } from '../types/studio';
@@ -40,7 +44,7 @@ function makeJob(overrides: Partial<Job>): Job {
     language: overrides.language ?? 'EN',
     parentJobId: null,
     nextRoleKey: overrides.nextRoleKey ?? null,
-    revisionCount: 0,
+    revisionCount: overrides.revisionCount ?? 0,
     activeQuestionId: null,
     artifacts: overrides.artifacts ?? [],
     qaReport: overrides.qaReport ?? {
@@ -336,7 +340,7 @@ test('In-Space Video Preview resolver validates Drive IDs safely, detects MP4 st
     null
   );
 
-  // Source resolution prefers native direct_video for MP4 URLs and studio_cinema + Drive embed otherwise
+  // Source resolution prefers native direct_video for MP4 URLs and real Google Drive embed otherwise
   const mp4Sources = resolveInSpaceVideoSources({
     driveFileId: '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V',
     driveUrl: 'https://cdn.example.com/videos/ep001.mp4',
@@ -348,8 +352,30 @@ test('In-Space Video Preview resolver validates Drive IDs safely, detects MP4 st
     driveFileId: '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V',
     driveUrl: 'https://drive.google.com/file/d/15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V/view',
   });
-  assert.equal(driveSources.defaultMode, 'studio_cinema');
+  assert.equal(driveSources.defaultMode, 'drive_embed');
   assert.equal(driveSources.hasDriveEmbed, true);
+  assert.equal(driveSources.isPlaceholderId, false);
+  assert.equal(
+    driveSources.driveStreamUrl,
+    buildDriveStreamProxyUrl('15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V')
+  );
+
+  // Synthetic placeholder IDs are accurately detected so UI prompts user to paste real Drive link
+  assert.equal(isSyntheticDriveFileId('agent-studio-ep-002'), true);
+  assert.equal(isSyntheticDriveFileId('15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V'), false);
+  const placeholderSources = resolveInSpaceVideoSources({
+    driveFileId: 'agent-studio-ep-012',
+    driveUrl: 'https://drive.google.com/file/d/agent-studio-ep-012/view',
+  });
+  assert.equal(placeholderSources.isPlaceholderId, true);
+
+  // User video link parser accepts raw Drive file IDs, Drive URLs, and direct MP4 URLs while rejecting unsafe URLs
+  assert.deepEqual(parseUserVideoLink('15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V'), {
+    driveFileId: '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V',
+    driveUrl: 'https://drive.google.com/file/d/15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V/view',
+    kind: 'drive',
+  });
+  assert.equal(parseUserVideoLink('javascript:alert(1)'), null);
 
   // 5-chapter timeline & active chapter lookup
   const chapters = buildEpisodeChapterTimeline({
@@ -363,4 +389,126 @@ test('In-Space Video Preview resolver validates Drive IDs safely, detects MP4 st
   assert.equal(findActiveChapter(chapters, 100)?.index, 1);
   assert.equal(findActiveChapter(chapters, 1000)?.index, 3);
   assert.equal(formatTimecodeMmSs(125), '02:05');
+});
+
+test('computeAutoRevisionOutcomeSummary accurately classifies 1-round auto-revised vs manual intervention jobs', () => {
+  // Empty studio
+  const empty = computeAutoRevisionOutcomeSummary(makeStudio());
+  assert.equal(empty.autoRevisedSuccessCount, 0);
+  assert.equal(empty.manualInterventionCount, 0);
+  assert.equal(empty.totalEvaluatedCount, 0);
+  assert.equal(empty.ratioLabel, '0:0');
+  assert.equal(empty.maxAutoRevisionRounds, 1);
+
+  // Mixed cohort: 3 successful 1-round auto-revisions, 1 exceeded round-1 limit (rev=2), 2 clean first-pass
+  const mixedStudio = makeStudio({
+    jobs: [
+      makeJob({ id: 'j1', status: 'done', revisionCount: 1 }),
+      makeJob({ id: 'j2', status: 'done', revisionCount: 1 }),
+      makeJob({ id: 'j3', status: 'done', revisionCount: 1 }),
+      makeJob({ id: 'j4', status: 'done', revisionCount: 2 }),
+      makeJob({ id: 'j5', status: 'done', revisionCount: 0 }),
+      makeJob({ id: 'j6', status: 'done', revisionCount: 0 }),
+    ],
+  });
+  const mixed = computeAutoRevisionOutcomeSummary(mixedStudio);
+  assert.equal(mixed.autoRevisedSuccessCount, 3);
+  assert.equal(mixed.manualInterventionCount, 1);
+  assert.equal(mixed.totalEvaluatedCount, 4);
+  assert.equal(mixed.autoRevisedPercent, 75);
+  assert.equal(mixed.manualInterventionPercent, 25);
+  assert.equal(mixed.cleanFirstPassCount, 2);
+  assert.equal(mixed.ratioLabel, '3:1');
+
+  // Round-1 job still carrying QA violation or open question counts as manual intervention
+  const escalatedStudio = makeStudio({
+    jobs: [
+      makeJob({ id: 'e1', status: 'done', revisionCount: 1 }),
+      makeJob({ id: 'e2', status: 'done', revisionCount: 1 }),
+      makeJob({
+        id: 'e3',
+        status: 'waiting_user',
+        revisionCount: 1,
+        qaReport: {
+          passed: false,
+          checkedBy: 'kiem-chung',
+          violations: [{ code: 'RULE_VOICE_FIXED', message: 'Sai giọng đọc' }],
+        },
+      }),
+      makeJob({ id: 'e4', status: 'paused_for_input', revisionCount: 1 }),
+    ],
+    questions: [
+      {
+        id: 'q1',
+        jobId: 'e4',
+        fromRoleKey: 'kiem-duyet',
+        question: 'Xác nhận tên nhân vật?',
+        quickOptions: ['Giữ nguyên', 'Đổi'],
+        status: 'open',
+        createdAt: '2026-11-28T05:00:00Z',
+        needsPush: true,
+      },
+    ],
+  });
+  const escalated = computeAutoRevisionOutcomeSummary(escalatedStudio);
+  assert.equal(escalated.autoRevisedSuccessCount, 2);
+  assert.equal(escalated.manualInterventionCount, 2);
+  assert.equal(escalated.autoRevisedPercent, 50);
+  assert.equal(escalated.manualInterventionPercent, 50);
+  assert.equal(escalated.ratioLabel, '1:1');
+
+  // Reconciles with backendMetrics.multiThreadHealth.totalAutoRevisions when higher
+  const flowWithMetrics = computeDepartmentFlowSummary(
+    mixedStudio,
+    DEFAULT_AUTOMATION_POLICY,
+    {
+      renderProfile: 'turbo_parallel',
+      contentAccuracyPercent: 98,
+      qaGatePassRate: 100,
+      auditedJobCount: 6,
+      passedJobCount: 6,
+      blockedJobCount: 0,
+      duplicateCollisions: 0,
+      activeParallelLanes: {
+        writing: 2,
+        writingCapacity: 2,
+        review: 1,
+        reviewCapacity: 1,
+        production: 3,
+        productionCapacity: 3,
+        qa: 1,
+        qaCapacity: 1,
+      },
+      renderSpeed: {
+        speedupFactor: 3.45,
+        baselineMinPerEp: 18.5,
+        optimizedMinPerEp: 5.4,
+        minutesSavedPer100Pack: 1310,
+        ttsWorkersPerLane: 4,
+        ffmpegPipeline: 'stream-copy',
+        cacheHitStrategy: 'bgm-cached',
+      },
+      mutexExecutions: 10,
+      mutexContentionWaits: 0,
+      lastCycleDurationMs: 4,
+      multiThreadHealth: {
+        maxConcurrentWave: 6,
+        activePrimaryLanes: 5,
+        primaryLaneCapacity: 6,
+        healthyLaneCount: 6,
+        recoveringLaneCount: 0,
+        circuitOpenCount: 0,
+        totalAutoRevisions: 5,
+        totalRecoveries: 1,
+        averageJevConfidence: 0.94,
+        jevThreshold: 0.85,
+        lanes: [],
+      },
+      recentLogs: [],
+      jobAudits: [],
+    }
+  );
+  assert.equal(flowWithMetrics.autoRevisionSummary.autoRevisedSuccessCount, 5);
+  assert.equal(flowWithMetrics.autoRevisionSummary.manualInterventionCount, 1);
+  assert.equal(flowWithMetrics.autoRevisionSummary.ratioLabel, '5:1');
 });

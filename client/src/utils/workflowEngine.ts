@@ -11,6 +11,7 @@ import {
   getDefaultNextRoleKey,
   validateStudioPolicy,
 } from './studioLogic';
+import type { BackendEngineMetrics } from '../api/studioActions';
 import {
   DEPARTMENT_ORDER,
   DEPARTMENTS,
@@ -140,6 +141,25 @@ export interface DepartmentFlowStage {
   activeEpisodes: string[];
 }
 
+export interface AutoRevisionOutcomeSummary {
+  /** Jobs resolved cleanly within the 1-round auto-revision limit (revisionCount === 1, 0 QA violations, no escalation). */
+  autoRevisedSuccessCount: number;
+  /** Jobs that hit/exceeded the 1-round auto-revision limit or require manual Boss intervention (revisionCount > 1, QA-blocked, or paused for input). */
+  manualInterventionCount: number;
+  /** Total jobs evaluated in the revision/intervention cohort. */
+  totalEvaluatedCount: number;
+  /** Percentage of evaluated jobs resolved automatically within the 1-round limit (0..100). */
+  autoRevisedPercent: number;
+  /** Percentage of evaluated jobs requiring manual intervention (0..100). */
+  manualInterventionPercent: number;
+  /** Clean first-pass jobs completed/running with 0 revisions and 0 violations. */
+  cleanFirstPassCount: number;
+  /** Configured auto-revision round cap (locked at 1 round). */
+  maxAutoRevisionRounds: number;
+  /** Human-readable ratio string such as "3:1" or "—" when empty. */
+  ratioLabel: string;
+}
+
 export interface ClosedLoopFlowSummary {
   stages: DepartmentFlowStage[];
   vaultCount: number;
@@ -149,6 +169,7 @@ export interface ClosedLoopFlowSummary {
   blockedQaCount: number;
   openQuestionCount: number;
   pendingApprovalCount: number;
+  autoRevisionSummary: AutoRevisionOutcomeSummary;
   nextPlannedAction: PlannedAutomationAction | null;
 }
 
@@ -575,12 +596,105 @@ export function planNextAutomationActions(
   return planned;
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Computes the ratio of jobs resolved automatically within the 1-round auto-revision limit
+ * versus jobs that required manual Boss intervention after hitting/exceeding the 1-round cap.
+ */
+export function computeAutoRevisionOutcomeSummary(
+  studio: StudioData,
+  backendMetrics?: BackendEngineMetrics | null
+): AutoRevisionOutcomeSummary {
+  const openQuestionJobIds = new Set(
+    studio.questions.filter((q) => q.status === 'open').map((q) => q.jobId)
+  );
+  const pendingApprovalJobIds = new Set(
+    studio.approvals
+      .filter((a) => a.status === 'pending')
+      .map((a) => a.sourceJobId)
+  );
+
+  let autoRevisedSuccessCount = 0;
+  let manualInterventionCount = 0;
+  let cleanFirstPassCount = 0;
+
+  for (const job of studio.jobs) {
+    const rev = job.revisionCount ?? 0;
+    const hasViolations = (job.qaReport?.violations?.length ?? 0) > 0;
+    const isPausedOrAsked =
+      job.status === 'paused_for_input' || openQuestionJobIds.has(job.id);
+    const isEscalatedAfterRound1 =
+      rev > 1 ||
+      (rev === 1 &&
+        (hasViolations ||
+          isPausedOrAsked ||
+          pendingApprovalJobIds.has(job.id)));
+
+    if (isEscalatedAfterRound1 || hasViolations || isPausedOrAsked) {
+      manualInterventionCount += 1;
+    } else if (rev === 1) {
+      autoRevisedSuccessCount += 1;
+    } else if (job.status === 'done') {
+      cleanFirstPassCount += 1;
+    }
+  }
+
+  // Reconcile with live server multi-thread runtime auto-revision counter if higher
+  const serverAutoRevisions =
+    backendMetrics?.multiThreadHealth?.totalAutoRevisions ?? 0;
+  if (serverAutoRevisions > autoRevisedSuccessCount) {
+    autoRevisedSuccessCount = serverAutoRevisions;
+  }
+
+  const totalEvaluatedCount = autoRevisedSuccessCount + manualInterventionCount;
+  const autoRevisedPercent =
+    totalEvaluatedCount === 0
+      ? 0
+      : Math.round((autoRevisedSuccessCount / totalEvaluatedCount) * 100);
+  const manualInterventionPercent =
+    totalEvaluatedCount === 0 ? 0 : 100 - autoRevisedPercent;
+
+  let ratioLabel = '0:0';
+  if (totalEvaluatedCount > 0) {
+    if (manualInterventionCount === 0) {
+      ratioLabel = `${autoRevisedSuccessCount}:0`;
+    } else if (autoRevisedSuccessCount === 0) {
+      ratioLabel = `0:${manualInterventionCount}`;
+    } else {
+      const divisor = gcd(autoRevisedSuccessCount, manualInterventionCount);
+      ratioLabel = `${autoRevisedSuccessCount / divisor}:${manualInterventionCount / divisor}`;
+    }
+  }
+
+  return {
+    autoRevisedSuccessCount,
+    manualInterventionCount,
+    totalEvaluatedCount,
+    autoRevisedPercent,
+    manualInterventionPercent,
+    cleanFirstPassCount,
+    maxAutoRevisionRounds: 1,
+    ratioLabel,
+  };
+}
+
 /**
  * Computes real-time per-department flow occupancy and throughput summary for the 4 rooms + Video Vault.
  */
 export function computeDepartmentFlowSummary(
   studio: StudioData,
-  policy: AutomationPolicy = DEFAULT_AUTOMATION_POLICY
+  policy: AutomationPolicy = DEFAULT_AUTOMATION_POLICY,
+  backendMetrics?: BackendEngineMetrics | null
 ): ClosedLoopFlowSummary {
   const stages: DepartmentFlowStage[] = DEPARTMENT_ORDER.map((deptKey) => {
     const dept = DEPARTMENTS[deptKey];
@@ -654,6 +768,11 @@ export function computeDepartmentFlowSummary(
     (a) => a.status === 'pending'
   ).length;
 
+  const autoRevisionSummary = computeAutoRevisionOutcomeSummary(
+    studio,
+    backendMetrics
+  );
+
   const nextPlannedAction =
     planNextAutomationActions(studio, policy, 1)[0] ?? null;
 
@@ -666,6 +785,7 @@ export function computeDepartmentFlowSummary(
     blockedQaCount,
     openQuestionCount,
     pendingApprovalCount,
+    autoRevisionSummary,
     nextPlannedAction,
   };
 }

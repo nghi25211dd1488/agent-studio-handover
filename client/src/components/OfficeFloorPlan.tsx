@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
+  Box,
   Building2,
   Eye,
   Footprints,
@@ -10,7 +11,10 @@ import {
   Users,
 } from 'lucide-react';
 import { SEAT_BY_KEY, SEATS } from '../data/studioData';
-import { OfficeScene3D } from '../scene/OfficeScene3D';
+
+const OfficeScene3D = lazy(() =>
+  import('../scene/OfficeScene3D').then((m) => ({ default: m.OfficeScene3D }))
+);
 import {
   DEPARTMENT_ORDER,
   DEPARTMENTS,
@@ -38,6 +42,8 @@ interface OfficeFloorPlanProps {
   presences: AgentPresence[];
   questions: AgentQuestion[];
   isDark: boolean;
+  /** True when user explicitly opens the dedicated 3D Office tab */
+  eager3D?: boolean;
 }
 
 const PRESENCE_BADGE: Record<
@@ -95,6 +101,8 @@ function SeatAvatar({
           <img
             src={seat.portraitUrl}
             alt={`Chân dung ${seat.name}`}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className={`h-full w-full object-cover object-top ${
@@ -132,6 +140,7 @@ export function OfficeFloorPlan({
   presences,
   questions,
   isDark,
+  eager3D = false,
 }: OfficeFloorPlanProps) {
   const [selectedRole, setSelectedRole] = useState<RoleKey | null>(null);
   const [selectedDepartment, setSelectedDepartment] =
@@ -140,6 +149,15 @@ export function OfficeFloorPlan({
   const [moveHint, setMoveHint] = useState<string>(
     '4 phòng ban tách biệt vách kính · Chọn phòng hoặc bàn để soi 3D · Kéo để xoay góc nhìn'
   );
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const [shouldMount3D, setShouldMount3D] = useState<boolean>(() => eager3D);
+
+  // Sync if user navigates directly into the dedicated 3D Office tab (eager3D=true)
+  useEffect(() => {
+    if (eager3D && !shouldMount3D) {
+      setShouldMount3D(true);
+    }
+  }, [eager3D, shouldMount3D]);
 
   const inspectedSeat = selectedRole ? SEAT_BY_KEY[selectedRole] : null;
   const inspectedDept = selectedDepartment
@@ -335,20 +353,117 @@ export function OfficeFloorPlan({
 
       {/* 2-Pane Split: Left 3D Stage (7 cols) + Right Department-Grouped 9-Seat Roster (5 cols) */}
       <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-        {/* Left Pane: 3D Virtual Office */}
-        <div className="flex min-w-0 flex-col lg:col-span-7">
-          <OfficeScene3D
-            jobs={jobs}
-            presences={presences}
-            questions={questions}
-            isDark={isDark}
-            selectedRole={selectedRole}
-            selectedDepartment={selectedDepartment}
-            movementMode={movementMode}
-            onSelectRole={handleSelectRole}
-            onSelectDepartment={handleSelectDepartment}
-            onHintChange={setMoveHint}
-          />
+        {/* Left Pane: 3D Virtual Office (Lazy-Hydrated WebGL + Instant 2D Mobile Map) */}
+        <div
+          ref={stageContainerRef}
+          className="flex min-w-0 flex-col lg:col-span-7"
+        >
+          {shouldMount3D ? (
+            <Suspense
+              fallback={
+                <div className="flex h-[340px] w-full flex-col items-center justify-center gap-2 bg-slate-100/80 text-xs text-slate-500 sm:h-[420px] lg:h-[520px] dark:bg-slate-950/70 dark:text-slate-400">
+                  <Box className="h-6 w-6 animate-pulse text-[#1E3A5F] dark:text-sky-400" />
+                  <span>Đang khởi tạo mô hình văn phòng 3D...</span>
+                </div>
+              }
+            >
+              <OfficeScene3D
+                jobs={jobs}
+                presences={presences}
+                questions={questions}
+                isDark={isDark}
+                selectedRole={selectedRole}
+                selectedDepartment={selectedDepartment}
+                movementMode={movementMode}
+                onSelectRole={handleSelectRole}
+                onSelectDepartment={handleSelectDepartment}
+                onHintChange={setMoveHint}
+              />
+            </Suspense>
+          ) : (
+            <div
+              data-testid="office-fast-2d-map"
+              className="flex min-h-[300px] flex-col justify-between gap-4 bg-slate-50/70 p-4 sm:min-h-[380px] lg:min-h-[520px] dark:bg-slate-950/60"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Sơ đồ 4 Phòng ban · Chế độ tải tức thì
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Tối ưu tải trang tức thì (&lt; 0.5s) — chọn ghế để kiểm tra hoặc bật mô hình 3D WebGL khi cần
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-activate-3d-scene"
+                  onClick={() => setShouldMount3D(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+                >
+                  <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Bật không gian 3D</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {DEPARTMENT_ORDER.map((deptKey) => {
+                  const dept = DEPARTMENTS[deptKey];
+                  const busyCount = dept.members.filter((m) =>
+                    Boolean(getDeskCurrentJob(jobs, m))
+                  ).length;
+                  return (
+                    <div
+                      key={deptKey}
+                      className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 rounded-full ${DEPT_ACCENT_BAR[deptKey]}`}
+                            aria-hidden="true"
+                          />
+                          <span className="font-mono text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                            {dept.roomCode}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {dept.shortName}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums dark:text-slate-400">
+                          {busyCount}/{dept.members.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {dept.members.map((roleKey) => {
+                          const seat = SEAT_BY_KEY[roleKey];
+                          const running = Boolean(getDeskCurrentJob(jobs, roleKey));
+                          return (
+                            <button
+                              key={roleKey}
+                              type="button"
+                              onClick={() => handleSelectRole(roleKey)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                selectedRole === roleKey
+                                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  running ? 'bg-emerald-500' : 'bg-slate-400'
+                                }`}
+                              />
+                              <span>{seat.shortTitle}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Quick 9-Seat Switcher Bar */}
           <div

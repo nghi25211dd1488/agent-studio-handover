@@ -4,7 +4,7 @@ import {
 } from '../data/studioData';
 import type { VideoEntry } from '../types/studio';
 
-export type VideoPreviewMode = 'studio_cinema' | 'drive_embed' | 'direct_video';
+export type VideoPreviewMode = 'drive_embed' | 'drive_stream' | 'direct_video';
 
 export interface EpisodeChapterCue {
   id: string;
@@ -21,13 +21,36 @@ export interface PillarCinemaTheme {
   glowPrimary: string;
   glowSecondary: string;
   accentHex: string;
-  motif: 'hearth' | 'candle' | 'gaslamp' | 'river' | 'lighthouse' | 'silk' | 'workshop' | 'stars';
+  motif:
+    | 'hearth'
+    | 'candle'
+    | 'gaslamp'
+    | 'river'
+    | 'lighthouse'
+    | 'silk'
+    | 'workshop'
+    | 'stars';
 }
 
 const DRIVE_ID_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
- * Safely extracts a Google Drive file ID from a raw file ID or standard Drive URL.
+ * Detects synthetic/placeholder Drive IDs created by seed or automated simulation
+ * (e.g. `agent-studio-ep-002` or `*SleepEN12`) so the player can clearly prompt
+ * the user to attach a real Google Drive video link instead of failing silently.
+ */
+export function isSyntheticDriveFileId(fileId?: string | null): boolean {
+  const id = (fileId ?? '').trim();
+  if (!id) return true;
+  if (/^agent-studio-ep-/i.test(id)) return true;
+  if (/SleepEN\d+$/i.test(id)) return true;
+  if (/^(demo|mock|placeholder|test)-/i.test(id)) return true;
+  return false;
+}
+
+/**
+ * Safely extracts a Google Drive file ID from a raw file ID or standard Drive URL
+ * (`/file/d/<ID>/view`, `/file/d/<ID>/preview`, `/open?id=<ID>`, `/uc?id=<ID>`).
  * Returns null if the input does not contain a strictly valid alphanumeric/dash/underscore ID.
  */
 export function extractGoogleDriveFileId(
@@ -44,10 +67,7 @@ export function extractGoogleDriveFileId(
 
   try {
     const parsed = new URL(rawUrl);
-    if (
-      parsed.protocol !== 'https:' &&
-      parsed.protocol !== 'http:'
-    ) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
     const host = parsed.hostname.toLowerCase();
@@ -80,6 +100,19 @@ export function buildDriveEmbedPreviewUrl(
 }
 
 /**
+ * Builds a same-origin HTTP 206 byte-range stream proxy URL for native HTML5 `<video>` playback
+ * of shared Google Drive videos.
+ */
+export function buildDriveStreamProxyUrl(
+  driveFileId?: string | null,
+  driveUrl?: string | null
+): string | null {
+  const id = extractGoogleDriveFileId(driveFileId, driveUrl);
+  if (!id) return null;
+  return `/api/drive/stream?fileId=${encodeURIComponent(id)}`;
+}
+
+/**
  * Checks whether a URL is a direct browser-playable video source (MP4/WebM/MOV/Ogg or local blob).
  */
 export function isDirectPlayableVideoUrl(url?: string | null): boolean {
@@ -98,21 +131,60 @@ export function isDirectPlayableVideoUrl(url?: string | null): boolean {
 }
 
 /**
- * Resolves all available in-space playback sources and picks the safest default mode.
- * - Direct MP4/WebM/Blob URLs default to native HTML5 <video> ('direct_video').
- * - Real Drive files default to 'studio_cinema' (instant zero-latency interactive playback
- *   with chapters + ambient audio, guaranteed never to show Google Drive login errors)
- *   while providing 1-click switch to live embedded Google Drive iframe ('drive_embed').
+ * Parses a user-pasted Google Drive share link, raw Drive File ID, or direct MP4/WebM URL.
+ * Rejects unsafe protocols (`javascript:`, `data:`, etc.).
+ */
+export function parseUserVideoLink(rawInput: string): {
+  kind: 'drive' | 'direct_video';
+  driveFileId: string;
+  driveUrl: string;
+} | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  if (isDirectPlayableVideoUrl(trimmed) && !trimmed.startsWith('blob:')) {
+    const slugId = `mp4-${Math.abs(
+      Array.from(trimmed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)
+    ).toString(36)}`;
+    return {
+      kind: 'direct_video',
+      driveFileId: slugId,
+      driveUrl: trimmed,
+    };
+  }
+
+  const driveId =
+    extractGoogleDriveFileId(null, trimmed) ??
+    extractGoogleDriveFileId(trimmed, null);
+  if (driveId) {
+    return {
+      kind: 'drive',
+      driveFileId: driveId,
+      driveUrl: `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/view`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Resolves all real in-space playback sources and picks the best real video mode:
+ * - Direct MP4/WebM/Blob URLs default to native HTML5 `<video>` ('direct_video').
+ * - Google Drive files default to Google Drive's real embedded player ('drive_embed'),
+ *   with 1-click native HTML5 `<video>` byte-range streaming ('drive_stream') and local MP4 picker.
  */
 export function resolveInSpaceVideoSources(params: {
   driveFileId?: string | null;
   driveUrl?: string | null;
   localObjectUrl?: string | null;
 }): {
+  driveFileId: string | null;
   directVideoUrl: string | null;
   driveEmbedUrl: string | null;
+  driveStreamUrl: string | null;
   defaultMode: VideoPreviewMode;
   hasDriveEmbed: boolean;
+  isPlaceholderId: boolean;
 } {
   const directVideoUrl =
     params.localObjectUrl && isDirectPlayableVideoUrl(params.localObjectUrl)
@@ -121,20 +193,28 @@ export function resolveInSpaceVideoSources(params: {
         ? params.driveUrl!.trim()
         : null;
 
-  const driveEmbedUrl = buildDriveEmbedPreviewUrl(
+  const driveFileId = extractGoogleDriveFileId(
     params.driveFileId,
     params.driveUrl
   );
+  const driveEmbedUrl = buildDriveEmbedPreviewUrl(driveFileId, params.driveUrl);
+  const driveStreamUrl = buildDriveStreamProxyUrl(driveFileId, params.driveUrl);
+  const isPlaceholderId = !directVideoUrl && isSyntheticDriveFileId(driveFileId);
 
   const defaultMode: VideoPreviewMode = directVideoUrl
     ? 'direct_video'
-    : 'studio_cinema';
+    : driveEmbedUrl
+      ? 'drive_embed'
+      : 'direct_video';
 
   return {
+    driveFileId,
     directVideoUrl,
     driveEmbedUrl,
+    driveStreamUrl,
     defaultMode,
     hasDriveEmbed: Boolean(driveEmbedUrl),
+    isPlaceholderId,
   };
 }
 
@@ -213,18 +293,21 @@ export function getPillarCinemaTheme(
   return PILLAR_THEMES[pillar.key];
 }
 
-/**
- * Generates 5 deterministic documentary chapters synced across the episode duration
- * so the Boss can scrub, jump by chapter, and verify pacing directly inside Agent Studio.
- */
 export function buildEpisodeChapterTimeline(
   video: Pick<VideoEntry, 'episodeNumber' | 'title' | 'durationSec'>
 ): EpisodeChapterCue[] {
   const totalSec = Math.max(300, video.durationSec ?? 2000);
   const pillar = getEpisodeContentPillar(video.episodeNumber, video.title);
-  const cleanTitle = video.title.replace(/^Ep\s*\d+\s*(EN|VI)\s*[—-]\s*/i, '').trim();
+  const cleanTitle = video.title
+    .replace(/^Ep\s*\d+\s*(EN|VI)\s*[—-]\s*/i, '')
+    .trim();
 
-  const definitions: Array<{ label: string; ratioStart: number; ratioEnd: number; caption: string }> = [
+  const definitions: Array<{
+    label: string;
+    ratioStart: number;
+    ratioEnd: number;
+    caption: string;
+  }> = [
     {
       label: '01 · Mở màn tĩnh lặng',
       ratioStart: 0,
@@ -235,25 +318,29 @@ export function buildEpisodeChapterTimeline(
       label: '02 · Nhịp sống thường nhật',
       ratioStart: 0.18,
       ratioEnd: 0.4,
-      caption: 'Before sunrise, ordinary routines unfold step by step — measuring, preparing materials, and tending the quiet workspace.',
+      caption:
+        'Before sunrise, ordinary routines unfold step by step — measuring, preparing materials, and tending the quiet workspace.',
     },
     {
       label: '03 · Thủ công & Âm thanh nền',
       ratioStart: 0.4,
       ratioEnd: 0.64,
-      caption: 'Gentle ambient textures blended at -17 LUFS support the steady voice narration with zero abrupt spikes.',
+      caption:
+        'Gentle ambient textures blended at -17 LUFS support the steady voice narration with zero abrupt spikes.',
     },
     {
       label: '04 · Chiều muộn & Chi tiết sử liệu',
       ratioStart: 0.64,
       ratioEnd: 0.84,
-      caption: 'Every historical detail follows verified pack outlines, keeping pace slow and predictable for restful listening.',
+      caption:
+        'Every historical detail follows verified pack outlines, keeping pace slow and predictable for restful listening.',
     },
     {
       label: '05 · Khép màn ru ngủ',
       ratioStart: 0.84,
       ratioEnd: 1,
-      caption: 'As lanterns dim and tools rest in place, the narration gradually softens into the closing ambient bed.',
+      caption:
+        'As lanterns dim and tools rest in place, the narration gradually softens into the closing ambient bed.',
     },
   ];
 

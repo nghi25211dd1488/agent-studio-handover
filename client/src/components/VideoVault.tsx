@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -7,9 +7,12 @@ import {
   ExternalLink,
   Film,
   Filter,
+  FolderOpen,
   HardDrive,
+  LogOut,
   Play,
   Search,
+  ShieldCheck,
   Tv2,
   Volume2,
 } from 'lucide-react';
@@ -19,14 +22,36 @@ import {
   type ContentPillarKey,
 } from '../data/studioData';
 import type { VideoEntry } from '../types/studio';
+import type { GoogleDriveVideoFile } from '../utils/googleDriveAuth';
 import { formatShortDateVi, normalizeSearchVi } from '../utils/studioLogic';
-import { InSpaceVideoPlayer } from './InSpaceVideoPlayer';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { PopupModal } from './SlideDrawer';
+
+const InSpaceVideoPlayer = lazy(() =>
+  import('./InSpaceVideoPlayer').then((m) => ({
+    default: m.InSpaceVideoPlayer,
+  }))
+);
+
+const DriveVideoBrowserModal = lazy(() =>
+  import('./DriveVideoBrowserModal').then((m) => ({
+    default: m.DriveVideoBrowserModal,
+  }))
+);
 
 interface VideoVaultProps {
   videos: VideoEntry[];
   compact?: boolean;
   onOpenFullVault?: () => void;
+  onUpdateVideoSource?: (
+    video: VideoEntry,
+    next: {
+      driveFileId: string;
+      driveUrl: string;
+      durationSec?: number | null;
+      sizeBytes?: number | null;
+    }
+  ) => Promise<void> | void;
 }
 
 function formatDurationVi(seconds?: number | null): string {
@@ -68,6 +93,7 @@ export function VideoVault({
   videos,
   compact = false,
   onOpenFullVault,
+  onUpdateVideoSource,
 }: VideoVaultProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedPillar, setSelectedPillar] = useState<ContentPillarKey | 'all'>(
@@ -79,6 +105,72 @@ export function VideoVault({
     !compact && videos.length > 0 ? videos[0]!.id : null
   );
   const [isCinemaModalOpen, setIsCinemaModalOpen] = useState(false);
+
+  // Google Drive OAuth state (loaded lazily on user click or full vault view so initial load stays <0.5s)
+  const [driveSignedIn, setDriveSignedIn] = useState(false);
+  const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
+  const [isDriveSigningIn, setIsDriveSigningIn] = useState(false);
+  const [driveAuthError, setDriveAuthError] = useState<string | null>(null);
+  const [isDriveBrowserOpen, setIsDriveBrowserOpen] = useState(false);
+
+  useEffect(() => {
+    if (compact) return;
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    void import('../utils/googleDriveAuth').then((mod) => {
+      if (cancelled) return;
+      unsubscribe = mod.subscribeGoogleDriveAuth((state) => {
+        setDriveSignedIn(state.isSignedIn);
+        setDriveUserEmail(state.user?.email ?? state.user?.displayName ?? null);
+      });
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [compact]);
+
+  const handleGoogleDriveSignIn = async () => {
+    setIsDriveSigningIn(true);
+    setDriveAuthError(null);
+    try {
+      const mod = await import('../utils/googleDriveAuth');
+      const result = await mod.googleSignIn();
+      setDriveSignedIn(true);
+      setDriveUserEmail(result.user.email ?? result.user.displayName ?? null);
+    } catch (err) {
+      setDriveAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đăng nhập Google Drive. Vui lòng thử lại.'
+      );
+    } finally {
+      setIsDriveSigningIn(false);
+    }
+  };
+
+  const handleGoogleDriveLogout = async () => {
+    try {
+      const mod = await import('../utils/googleDriveAuth');
+      await mod.logoutGoogleDrive();
+    } finally {
+      setDriveSignedIn(false);
+      setDriveUserEmail(null);
+      setIsDriveBrowserOpen(false);
+    }
+  };
+
+  const handleAttachDriveBrowserFile = async (file: GoogleDriveVideoFile) => {
+    const targetVideo = activeVideo ?? videos[0];
+    if (!targetVideo || !onUpdateVideoSource) return;
+    await onUpdateVideoSource(targetVideo, {
+      driveFileId: file.id,
+      driveUrl: file.webViewLink,
+      durationSec: file.durationSec,
+      sizeBytes: file.sizeBytes,
+    });
+    setActiveVideoId(targetVideo.id);
+  };
 
   const aggregateStats = useMemo(() => {
     let totalDurationSec = 0;
@@ -203,12 +295,52 @@ export function VideoVault({
               Kho Video &amp; Phòng chiếu nội bộ
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Xem thử trực tiếp ngay trong không gian (Phòng chiếu Studio · Drive nhúng · MP4 cục bộ), lọc theo trụ cột &amp; kiểm tra LUFS
+              Phát trực tiếp video Google Drive, luồng HTML5 hoặc tệp MP4 cục bộ, lọc theo trụ cột &amp; kiểm tra LUFS
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {driveSignedIn ? (
+            <>
+              <span
+                data-testid="vault-drive-connected-pill"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-medium text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-200"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span className="max-w-[160px] truncate">
+                  {driveUserEmail ?? 'Google Drive'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsDriveBrowserOpen(true)}
+                data-testid="btn-open-drive-browser"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                <span>Chọn từ Google Drive</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleGoogleDriveLogout()}
+                data-testid="btn-drive-logout"
+                aria-label="Đăng xuất Google Drive"
+                title="Đăng xuất Google Drive"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </>
+          ) : (
+            <GoogleSignInButton
+              onClick={() => void handleGoogleDriveSignIn()}
+              loading={isDriveSigningIn}
+              label="Sign in with Google"
+              testId="btn-vault-google-signin"
+            />
+          )}
+
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-mono text-xs font-bold text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
             <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{videos.length} / 100 video thành phẩm</span>
@@ -227,6 +359,15 @@ export function VideoVault({
           )}
         </div>
       </div>
+
+      {driveAuthError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200"
+        >
+          {driveAuthError}
+        </div>
+      )}
 
       {/* Aggregate Vault Statistics Banner */}
       <div
@@ -436,17 +577,31 @@ export function VideoVault({
         </div>
       ) : (
         <>
-          {/* Inline In-Space Cinema Theater (opens right inside the page when any video is previewed) */}
+          {/* Inline In-Space Real Video Player (opens right inside the page when any video is previewed) */}
           {activeVideo && !isCinemaModalOpen && (
             <div data-testid="inline-video-theater" className="space-y-2">
-              <InSpaceVideoPlayer
-                video={activeVideo}
-                playlist={filteredVideos.length > 0 ? filteredVideos : videos}
-                onSelectVideo={(next) => setActiveVideoId(next.id)}
-                onClose={() => setActiveVideoId(null)}
-                isExpanded={false}
-                onToggleExpand={() => setIsCinemaModalOpen(true)}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex aspect-video max-h-[420px] items-center justify-center rounded-xl border border-slate-200 bg-slate-950 text-xs text-slate-400 dark:border-slate-800">
+                    Đang tải trình phát video...
+                  </div>
+                }
+              >
+                <InSpaceVideoPlayer
+                  video={activeVideo}
+                  playlist={filteredVideos.length > 0 ? filteredVideos : videos}
+                  onSelectVideo={(next) => setActiveVideoId(next.id)}
+                  onUpdateVideoSource={onUpdateVideoSource}
+                  onClose={() => setActiveVideoId(null)}
+                  isExpanded={false}
+                  onToggleExpand={() => setIsCinemaModalOpen(true)}
+                  driveSignedIn={driveSignedIn}
+                  driveUserEmail={driveUserEmail}
+                  isDriveSigningIn={isDriveSigningIn}
+                  onGoogleDriveSignIn={handleGoogleDriveSignIn}
+                  onOpenDriveBrowser={() => setIsDriveBrowserOpen(true)}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -722,20 +877,52 @@ export function VideoVault({
             ? `Phòng chiếu Tập #${String(activeVideo.episodeNumber).padStart(3, '0')} — ${activeVideo.title}`
             : 'Phòng chiếu Video'
         }
-        subtitle="Xem thử trực tiếp ngay trong Agent Studio · Hỗ trợ Phòng chiếu Studio, Drive nhúng và MP4 cục bộ"
+        subtitle="Phát trực tiếp từ Google Drive, luồng HTML5 hoặc tệp MP4 cục bộ"
         maxWidthClass="max-w-4xl"
         testId="video-preview-modal"
       >
         {activeVideo && (
-          <InSpaceVideoPlayer
-            video={activeVideo}
-            playlist={filteredVideos.length > 0 ? filteredVideos : videos}
-            onSelectVideo={(next) => setActiveVideoId(next.id)}
-            isExpanded
-            onToggleExpand={() => setIsCinemaModalOpen(false)}
-          />
+          <Suspense
+            fallback={
+              <div className="flex aspect-video items-center justify-center rounded-xl bg-slate-950 text-xs text-slate-400">
+                Đang tải trình phát video...
+              </div>
+            }
+          >
+            <InSpaceVideoPlayer
+              video={activeVideo}
+              playlist={filteredVideos.length > 0 ? filteredVideos : videos}
+              onSelectVideo={(next) => setActiveVideoId(next.id)}
+              onUpdateVideoSource={onUpdateVideoSource}
+              isExpanded
+              onToggleExpand={() => setIsCinemaModalOpen(false)}
+              driveSignedIn={driveSignedIn}
+              driveUserEmail={driveUserEmail}
+              isDriveSigningIn={isDriveSigningIn}
+              onGoogleDriveSignIn={handleGoogleDriveSignIn}
+              onOpenDriveBrowser={() => setIsDriveBrowserOpen(true)}
+            />
+          </Suspense>
         )}
       </PopupModal>
+
+      {/* Lazy Google Drive Video Browser Modal */}
+      {isDriveBrowserOpen && (
+        <Suspense fallback={null}>
+          <DriveVideoBrowserModal
+            isOpen={isDriveBrowserOpen}
+            onClose={() => setIsDriveBrowserOpen(false)}
+            targetEpisodeLabel={
+              activeVideo
+                ? `Tập #${String(activeVideo.episodeNumber).padStart(3, '0')} — ${activeVideo.title}`
+                : videos[0]
+                ? `Tập #${String(videos[0].episodeNumber).padStart(3, '0')} — ${videos[0].title}`
+                : undefined
+            }
+            onSelectFile={handleAttachDriveBrowserFile}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }
