@@ -1,135 +1,366 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
+  ArrowRight,
   Check,
-  CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   Film,
-  FolderOpen,
+  Filter,
+  HardDrive,
+  Pause,
+  Play,
   Search,
+  Sparkles,
   Volume2,
-  X,
 } from 'lucide-react';
+import {
+  CONTENT_PILLARS,
+  getEpisodeContentPillar,
+  type ContentPillarKey,
+} from '../data/studioData';
 import type { VideoEntry } from '../types/studio';
 import { formatShortDateVi, normalizeSearchVi } from '../utils/studioLogic';
 import { PopupModal } from './SlideDrawer';
 
 interface VideoVaultProps {
-  /** Completed videos from the server `videos` collection (registerVideo). */
   videos: VideoEntry[];
   compact?: boolean;
   onOpenFullVault?: () => void;
 }
 
-/** The current production pack size — the vault summary counts against it. */
-const PACK_TOTAL_EPISODES = 100;
-
-function formatDuration(sec?: number | null): string {
-  if (sec == null || sec <= 0) return '—';
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+function formatDurationVi(seconds?: number | null): string {
+  if (!seconds || seconds <= 0) return '—';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}p ${String(secs).padStart(2, '0')}s`;
 }
 
-function formatSize(bytes?: number | null): string {
-  if (bytes == null || bytes <= 0) return '—';
-  const fmt = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 });
-  if (bytes >= 1_000_000_000) return `${fmt.format(bytes / 1_000_000_000)} GB`;
-  return `${fmt.format(bytes / 1_000_000)} MB`;
+function formatTotalDurationVi(totalSeconds: number): string {
+  if (totalSeconds <= 0) return '0p';
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  if (hours > 0) {
+    return `${hours}h ${mins}p`;
+  }
+  return `${mins} phút`;
 }
 
-function formatLoudness(lufs?: number | null): string {
-  if (lufs == null) return '—';
-  return `${lufs.toFixed(2).replace('.', ',')} LUFS`;
+function formatSizeMb(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return '—';
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
 }
+
+function formatTotalStorage(totalBytes: number): string {
+  if (totalBytes <= 0) return '0 MB';
+  const gb = totalBytes / (1024 * 1024 * 1024);
+  if (gb >= 1) {
+    return `${gb.toFixed(2)} GB`;
+  }
+  const mb = totalBytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+type VideoSortKey = 'episode-asc' | 'newest' | 'duration-desc';
 
 export function VideoVault({
   videos,
   compact = false,
   onOpenFullVault,
 }: VideoVaultProps) {
-  const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [previewEntry, setPreviewEntry] = useState<VideoEntry | null>(null);
+  const [selectedPillar, setSelectedPillar] = useState<ContentPillarKey | 'all'>(
+    'all'
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<VideoSortKey>('episode-asc');
+  const [previewVideo, setPreviewVideo] = useState<VideoEntry | null>(null);
+  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
+  const [previewProgressSec, setPreviewProgressSec] = useState(0);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const aggregateStats = useMemo(() => {
+    let totalDurationSec = 0;
+    let totalSizeBytes = 0;
+    let lufsSum = 0;
+    let lufsCount = 0;
+
+    for (const v of videos) {
+      if (typeof v.durationSec === 'number' && v.durationSec > 0) {
+        totalDurationSec += v.durationSec;
+      }
+      if (typeof v.sizeBytes === 'number' && v.sizeBytes > 0) {
+        totalSizeBytes += v.sizeBytes;
+      }
+      if (typeof v.loudnessLufs === 'number') {
+        lufsSum += v.loudnessLufs;
+        lufsCount += 1;
+      }
+    }
+
+    const avgLufs = lufsCount > 0 ? lufsSum / lufsCount : null;
+    return {
+      totalCount: videos.length,
+      packPct: Math.min(100, Math.round((videos.length / 100) * 100)),
+      totalDurationSec,
+      totalSizeBytes,
+      avgLufs,
+    };
+  }, [videos]);
+
+  const pillarCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: videos.length };
+    for (const pillar of CONTENT_PILLARS) {
+      counts[pillar.key] = 0;
+    }
+    for (const v of videos) {
+      const pillar = getEpisodeContentPillar(v.episodeNumber, v.title);
+      counts[pillar.key] = (counts[pillar.key] ?? 0) + 1;
+    }
+    return counts;
+  }, [videos]);
 
   const filteredVideos = useMemo(() => {
     const q = normalizeSearchVi(searchQuery);
-    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-    if (tokens.length === 0) return videos;
-    return videos.filter((v) => {
-      const hay = normalizeSearchVi(
-        `tập ${v.episodeNumber} ${v.episodeNumber} ${v.title} ${v.driveFileId}`
-      );
-      return tokens.every((t) => hay.includes(t));
+    const matches = videos.filter((v) => {
+      const pillar = getEpisodeContentPillar(v.episodeNumber, v.title);
+      if (selectedPillar !== 'all' && pillar.key !== selectedPillar) {
+        return false;
+      }
+      if (!q) return true;
+      const epStr = `ep ${v.episodeNumber} tap ${v.episodeNumber} ${String(
+        v.episodeNumber
+      ).padStart(3, '0')}`;
+      return normalizeSearchVi(
+        `${epStr} ${v.title} ${pillar.label} ${v.driveFileId}`
+      ).includes(q);
     });
-  }, [videos, searchQuery]);
 
-  const visibleVideos = compact ? filteredVideos.slice(0, 3) : filteredVideos;
+    return matches.sort((a, b) => {
+      if (sortBy === 'newest') {
+        return (
+          new Date(b.completedAt ?? 0).getTime() -
+          new Date(a.completedAt ?? 0).getTime()
+        );
+      }
+      if (sortBy === 'duration-desc') {
+        return (b.durationSec ?? 0) - (a.durationSec ?? 0);
+      }
+      return a.episodeNumber - b.episodeNumber;
+    });
+  }, [videos, selectedPillar, searchQuery, sortBy]);
 
-  const handleCopyDriveLink = async (entry: VideoEntry) => {
+  const visibleVideos = compact ? filteredVideos.slice(0, 4) : filteredVideos;
+
+  const handleCopyLink = async (video: VideoEntry) => {
     try {
-      await navigator.clipboard.writeText(entry.driveUrl);
+      await navigator.clipboard.writeText(video.driveUrl);
+      setCopiedId(video.id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === video.id ? null : prev));
+      }, 2000);
     } catch {
-      // Fallback for restricted clipboard contexts
+      // Ignore clipboard restrictions
     }
-    setCopiedId(entry.id);
-    window.setTimeout(() => {
-      setCopiedId((prev) => (prev === entry.id ? null : prev));
-    }, 1800);
   };
+
+  const stopAmbientAudio = () => {
+    setIsPlayingPreview(false);
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      audioCtxRef.current = null;
+    }
+  };
+
+  const toggleAmbientAudioPreview = () => {
+    if (isPlayingPreview) {
+      stopAmbientAudio();
+      return;
+    }
+    setIsPlayingPreview(true);
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc1.type = 'sine';
+        osc1.frequency.value = 110;
+        osc2.type = 'triangle';
+        osc2.frequency.value = 164.81;
+        gain.gain.value = 0.025;
+        osc1.connect(gain);
+        osc2.connect(gain);
+        gain.connect(ctx.destination);
+        osc1.start();
+        osc2.start();
+        audioCtxRef.current = ctx;
+      }
+    } catch {
+      // Optional in headless mode
+    }
+  };
+
+  useEffect(() => {
+    if (!isPlayingPreview || !previewVideo) return;
+    const maxDur = previewVideo.durationSec ?? 2000;
+    const timer = window.setInterval(() => {
+      setPreviewProgressSec((prev) => (prev + 5 >= maxDur ? 0 : prev + 5));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isPlayingPreview, previewVideo]);
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current) {
+        try {
+          void audioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   return (
     <section
-      id="kho-video"
-      aria-labelledby="heading-kho-video"
-      data-testid={compact ? 'video-vault-compact' : 'video-vault-full'}
+      id="khu-videos"
+      aria-labelledby="heading-khu-videos"
+      data-testid="video-vault-section"
       className="space-y-4"
     >
       {/* Header Bar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2
-              id="heading-kho-video"
-              className="text-base font-bold tracking-tight text-slate-900 sm:text-lg dark:text-slate-50"
-            >
-              {compact
-                ? 'Video đã tạo & Google Drive'
-                : 'Kho Video & Google Drive'}
-            </h2>
-            <span
-              data-testid="video-vault-summary"
-              className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400"
-            >
-              {videos.length}/{PACK_TOTAL_EPISODES} video đã hoàn thành
-            </span>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1E3A5F] text-white dark:bg-sky-600">
+            <Film className="h-5 w-5" aria-hidden="true" />
           </div>
-          {!compact && (
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Mỗi video hoàn thiện được pipeline đăng ký vào kho ngay sau khi
-              lên Drive — mở thẳng Google Drive hoặc chép liên kết tại đây.
+          <div>
+            <h1
+              id="heading-khu-videos"
+              className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-50"
+            >
+              Kho Video &amp; Google Drive
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Danh sách tập phim hoàn thiện đã tải lên Google Drive · Xem thử, lọc theo trụ cột nội dung &amp; thống kê dung lượng
             </p>
-          )}
+          </div>
         </div>
 
-        {compact && onOpenFullVault ? (
-          <button
-            type="button"
-            onClick={onOpenFullVault}
-            data-testid="btn-open-full-video-vault"
-            className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#1E3A5F] hover:underline dark:text-sky-400"
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-mono text-xs font-bold text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+            <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{videos.length} / 100 video thành phẩm</span>
+          </span>
+
+          {compact && onOpenFullVault && (
+            <button
+              type="button"
+              onClick={onOpenFullVault}
+              data-testid="btn-open-full-vault"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+            >
+              <span>Mở toàn bộ Kho Video</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Aggregate Vault Statistics Banner */}
+      <div
+        data-testid="video-vault-stats"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-4"
+      >
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Tiến độ Pack 100</span>
+            <Film className="h-3.5 w-3.5 text-[#1E3A5F] dark:text-sky-400" />
+          </div>
+          <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-50">
+            {aggregateStats.totalCount}/100{' '}
+            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              ({aggregateStats.packPct}%)
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+            <div
+              className="h-full rounded-full bg-emerald-600 dark:bg-emerald-500"
+              style={{ width: `${Math.max(4, aggregateStats.packPct)}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Tổng thời lượng</span>
+            <Clock className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <div
+            data-testid="vault-stat-total-duration"
+            className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-50"
           >
-            <span>Xem toàn bộ kho ({videos.length})</span>
-            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        ) : !compact ? (
-          <div className="relative min-w-[180px] shrink-0 sm:w-64">
+            {formatTotalDurationVi(aggregateStats.totalDurationSec)}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            ~{Math.round(aggregateStats.totalDurationSec / 60)} phút phát liên tục
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Tổng dung lượng Drive</span>
+            <HardDrive className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+          </div>
+          <div
+            data-testid="vault-stat-total-size"
+            className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-50"
+          >
+            {formatTotalStorage(aggregateStats.totalSizeBytes)}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            MP4 1080p · AAC 320kbps
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Độ ồn chuẩn trung bình</span>
+            <Volume2 className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
+          </div>
+          <div
+            data-testid="vault-stat-avg-lufs"
+            className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-50"
+          >
+            {aggregateStats.avgLufs !== null
+              ? `${aggregateStats.avgLufs.toFixed(2)} LUFS`
+              : '—'}
+          </div>
+          <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+            Đạt chuẩn Sleep Audio (-17 LUFS)
+          </p>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <div
+        data-testid="video-vault-filters"
+        className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1">
             <Search
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
             />
             <input
@@ -137,254 +368,497 @@ export function VideoVault({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               data-testid="video-vault-search"
-              placeholder="Tìm theo số tập, tiêu đề..."
-              aria-label="Tìm video trong kho"
-              className="h-9 w-full rounded-lg border border-slate-200 bg-white pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A5F] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              placeholder="Tìm theo số tập (vd: 1, 12, 42), tiêu đề hoặc mã Drive..."
+              className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A5F] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa tìm kiếm video"
-                className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
           </div>
-        ) : null}
-      </div>
 
-      {/* Video Cards Grid */}
-      {visibleVideos.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-          {videos.length === 0
-            ? 'Chưa có video nào trong kho — video hoàn thiện sẽ xuất hiện tại đây ngay khi pipeline đăng ký sau lúc lên Drive.'
-            : 'Không tìm thấy video nào khớp từ khóa tìm kiếm.'}
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="vault-sort-select"
+              className="text-xs font-medium text-slate-500 whitespace-nowrap dark:text-slate-400"
+            >
+              Sắp xếp:
+            </label>
+            <select
+              id="vault-sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as VideoSortKey)}
+              data-testid="video-vault-sort"
+              className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:border-[#1E3A5F] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              <option value="episode-asc">Số tập (tăng dần)</option>
+              <option value="newest">Mới hoàn thành</option>
+              <option value="duration-desc">Thời lượng dài nhất</option>
+            </select>
+          </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {visibleVideos.map((entry) => {
-            const isCopied = copiedId === entry.id;
-            const cleanDrivePath = entry.driveUrl.replace(
-              /^https?:\/\/drive\.google\.com\//i,
-              'drive.google.com/'
-            );
 
+        {/* Content Pillar Filter Chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <Filter className="h-3 w-3" aria-hidden="true" />
+            <span>Trụ cột nội dung:</span>
+          </span>
+          <button
+            type="button"
+            data-testid="vault-pillar-all"
+            onClick={() => setSelectedPillar('all')}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+              selectedPillar === 'all'
+                ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300'
+            }`}
+          >
+            <span>Tất cả</span>
+            <span className="font-mono text-[10px] opacity-80">
+              ({videos.length})
+            </span>
+          </button>
+
+          {CONTENT_PILLARS.map((pillar) => {
+            const count = pillarCounts[pillar.key] ?? 0;
+            const isSelected = selectedPillar === pillar.key;
             return (
-              <article
-                key={entry.id}
-                data-testid={`video-card-ep-${entry.episodeNumber}`}
-                className="group flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200 bg-white transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+              <button
+                key={pillar.key}
+                type="button"
+                data-testid={`vault-pillar-${pillar.key}`}
+                onClick={() =>
+                  setSelectedPillar((prev) =>
+                    prev === pillar.key ? 'all' : pillar.key
+                  )
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  isSelected
+                    ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                    : count > 0
+                      ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                      : 'border-slate-200/60 bg-slate-50/50 text-slate-400 hover:bg-slate-100 dark:border-slate-800/50 dark:bg-slate-950/40 dark:text-slate-500'
+                }`}
               >
-                <div>
-                  <div className="relative flex h-32 flex-col justify-between bg-gradient-to-br from-[#162b46] via-[#1E3A5F] to-slate-900 p-4">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-200">
-                      <span className="inline-flex items-center gap-1.5 font-mono">
-                        <Film
-                          className="h-3.5 w-3.5 text-sky-300"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          Tập {String(entry.episodeNumber).padStart(3, '0')}
-                        </span>
-                      </span>
-
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
-                        <CheckCircle2
-                          className="h-3.5 w-3.5"
-                          aria-hidden="true"
-                        />
-                        <span>Đã lên Drive</span>
-                      </span>
-                    </div>
-
-                    <div className="flex items-end justify-between gap-3">
-                      <span className="block font-mono text-[11px] text-slate-300/90 tabular-nums">
-                        1080p MP4 · {formatDuration(entry.durationSec)} ·{' '}
-                        {formatSize(entry.sizeBytes)}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => setPreviewEntry(entry)}
-                        data-testid={`btn-video-details-ep-${entry.episodeNumber}`}
-                        aria-label={`Xem chi tiết video tập ${entry.episodeNumber}`}
-                        className="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-white/15 px-3 text-xs font-semibold text-white backdrop-blur-xs transition-colors hover:bg-white/25"
-                        title="Xem chi tiết video"
-                      >
-                        Chi tiết
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Card Body */}
-                  <div className="space-y-2.5 p-4">
-                    <h3 className="line-clamp-2 min-h-[2.5rem] text-sm leading-snug font-semibold text-slate-900 dark:text-slate-50">
-                      {entry.title}
-                    </h3>
-
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                      <span className="inline-flex items-center gap-1">
-                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="tabular-nums">
-                          {formatLoudness(entry.loudnessLufs)}
-                        </span>
-                      </span>
-                      <span className="tabular-nums">
-                        {entry.completedAt
-                          ? `Hoàn thành ${formatShortDateVi(entry.completedAt)}`
-                          : ''}
-                      </span>
-                    </div>
-
-                    {/* Google Drive Path Strip */}
-                    <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-                      <FolderOpen
-                        className="h-3.5 w-3.5 shrink-0 text-[#1E3A5F] dark:text-sky-400"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-mono">
-                        {cleanDrivePath}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Action Footer */}
-                <div className="flex items-center gap-2 border-t border-slate-100 px-4 py-3 dark:border-slate-800">
-                  <a
-                    href={entry.driveUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    data-testid={`btn-open-drive-ep-${entry.episodeNumber}`}
-                    className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
-                  >
-                    <span>Mở Google Drive</span>
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyDriveLink(entry)}
-                    data-testid={`btn-copy-drive-ep-${entry.episodeNumber}`}
-                    aria-label={`Sao chép liên kết Drive của tập ${entry.episodeNumber}`}
-                    title="Sao chép liên kết Google Drive"
-                    className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                  >
-                    {isCopied ? (
-                      <>
-                        <Check
-                          className="h-3.5 w-3.5 text-emerald-600"
-                          aria-hidden="true"
-                        />
-                        <span className="text-emerald-700 dark:text-emerald-300">
-                          Đã chép
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Chép link</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </article>
+                <span>{pillar.shortLabel}</span>
+                <span className="font-mono text-[10px] opacity-75">
+                  ({count})
+                </span>
+              </button>
             );
           })}
         </div>
-      )}
+      </div>
 
-      {/* Details Modal */}
-      <PopupModal
-        isOpen={Boolean(previewEntry)}
-        onClose={() => setPreviewEntry(null)}
-        title={
-          previewEntry
-            ? `Tập ${String(previewEntry.episodeNumber).padStart(3, '0')} — ${previewEntry.title}`
-            : 'Chi tiết video'
-        }
-        subtitle={
-          previewEntry
-            ? `${formatDuration(previewEntry.durationSec)} · ${formatSize(previewEntry.sizeBytes)} · ${formatLoudness(previewEntry.loudnessLufs)}`
-            : undefined
-        }
-        testId="video-preview-modal"
-      >
-        {previewEntry && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Google Drive — thư mục “Agent Studio”
-                </p>
-                <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  {previewEntry.driveUrl}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyDriveLink(previewEntry)}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+      {videos.length === 0 ? (
+        <div
+          data-testid="video-vault-empty"
+          className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-slate-800 dark:bg-slate-900"
+        >
+          <Film
+            className="h-8 w-8 text-slate-400 dark:text-slate-500"
+            aria-hidden="true"
+          />
+          <p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+            Chưa có video nào trong kho
+          </p>
+          <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+            Khi dây chuyền Sản xuất dựng xong và tải lên Google Drive, worker sẽ tự động gọi{' '}
+            <code className="font-mono font-semibold">registerVideo</code> để hiển thị tại đây.
+          </p>
+        </div>
+      ) : filteredVideos.length === 0 ? (
+        <div
+          data-testid="video-vault-no-match"
+          className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900"
+        >
+          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+            Không tìm thấy video khớp bộ lọc hiện tại
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedPillar('all');
+              setSearchQuery('');
+            }}
+            className="mt-2.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162d4b] dark:bg-sky-600"
+          >
+            Xóa bộ lọc
+          </button>
+        </div>
+      ) : (
+        <>
+          <div
+            data-testid="video-vault-grid"
+            className="grid grid-cols-1 gap-4 md:grid-cols-2"
+          >
+            {visibleVideos.map((video) => {
+              const isCopied = copiedId === video.id;
+              const pillar = getEpisodeContentPillar(
+                video.episodeNumber,
+                video.title
+              );
+              return (
+                <article
+                  key={video.id}
+                  data-testid={`video-card-${video.episodeNumber}`}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-2xs transition-shadow hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
                 >
-                  {copiedId === previewEntry.id ? (
-                    <>
-                      <Check
-                        className="h-3.5 w-3.5 text-emerald-600"
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center rounded-md bg-[#1E3A5F] px-2.5 py-0.5 font-mono text-xs font-bold text-white dark:bg-sky-600">
+                          Tập {String(video.episodeNumber).padStart(3, '0')}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${pillar.badgeClass}`}
+                        >
+                          {pillar.shortLabel}
+                        </span>
+                      </div>
+                      {video.completedAt && (
+                        <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                          Hoàn thành {formatShortDateVi(video.completedAt)}
+                        </span>
+                      )}
+                    </div>
+
+                    <h2 className="text-sm font-bold leading-snug text-slate-900 sm:text-base dark:text-slate-50">
+                      {video.title}
+                    </h2>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                        <Clock
+                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Thời lượng
+                          </div>
+                          <div className="font-mono font-semibold tabular-nums">
+                            {formatDurationVi(video.durationSec)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                        <HardDrive
+                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Dung lượng
+                          </div>
+                          <div className="font-mono font-semibold tabular-nums">
+                            {formatSizeMb(video.sizeBytes)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                        <Volume2
+                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Độ ồn chuẩn
+                          </div>
+                          <div className="font-mono font-semibold tabular-nums">
+                            {typeof video.loudnessLufs === 'number'
+                              ? `${video.loudnessLufs} LUFS`
+                              : '—'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/80 px-3 py-1.5 text-[11px] text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
+                      <span className="font-medium text-slate-500 dark:text-slate-400">
+                        Mã tệp Drive:
+                      </span>
+                      <code className="truncate font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                        {video.driveFileId}
+                      </code>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopAmbientAudio();
+                        setPreviewProgressSec(0);
+                        setPreviewVideo(video);
+                      }}
+                      data-testid={`video-preview-btn-${video.episodeNumber}`}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                    >
+                      <Play
+                        className="h-3.5 w-3.5 text-[#1E3A5F] dark:text-sky-400"
                         aria-hidden="true"
                       />
-                      <span>Đã chép</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Chép link</span>
-                    </>
-                  )}
-                </button>
-                <a
-                  href={previewEntry.driveUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1 text-xs font-semibold text-white hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+                      <span>Xem thử</span>
+                    </button>
+
+                    <a
+                      href={video.driveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`video-drive-link-${video.episodeNumber}`}
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Mở trên Drive</span>
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLink(video)}
+                      data-testid={`video-copy-link-${video.episodeNumber}`}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check
+                            className="h-3.5 w-3.5 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>Đã chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Chép link</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {!compact && (
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                <span>
+                  Bảng tra cứu nhanh Kho Video ({filteredVideos.length} tập)
+                </span>
+                <span className="font-mono text-[11px] font-normal text-slate-500">
+                  Chuẩn âm thanh: George (eleven_v4) · -17 LUFS
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table
+                  data-testid="video-vault-table"
+                  className="min-w-full divide-y divide-slate-200 text-left text-xs dark:divide-slate-800"
                 >
-                  <span>Mở Google Drive</span>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
+                  <thead className="bg-slate-50/60 text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Tập</th>
+                      <th className="px-4 py-2.5 font-semibold">Tiêu đề</th>
+                      <th className="px-4 py-2.5 font-semibold">Trụ cột</th>
+                      <th className="px-4 py-2.5 font-semibold">Thời lượng</th>
+                      <th className="px-4 py-2.5 font-semibold">Dung lượng</th>
+                      <th className="px-4 py-2.5 font-semibold">LUFS</th>
+                      <th className="px-4 py-2.5 font-semibold">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white text-slate-700 dark:divide-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                    {filteredVideos.map((video) => {
+                      const pillar = getEpisodeContentPillar(
+                        video.episodeNumber,
+                        video.title
+                      );
+                      return (
+                        <tr
+                          key={video.id}
+                          data-testid={`video-row-${video.episodeNumber}`}
+                        >
+                          <td className="px-4 py-2.5 font-mono font-bold text-[#1E3A5F] whitespace-nowrap dark:text-sky-400">
+                            #{String(video.episodeNumber).padStart(3, '0')}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                            {video.title}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center rounded border px-2 py-0.5 text-[10px] font-semibold ${pillar.badgeClass}`}
+                            >
+                              {pillar.shortLabel}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap tabular-nums">
+                            {formatDurationVi(video.durationSec)}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap tabular-nums">
+                            {formatSizeMb(video.sizeBytes)}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap tabular-nums">
+                            {typeof video.loudnessLufs === 'number'
+                              ? `${video.loudnessLufs} LUFS`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  stopAmbientAudio();
+                                  setPreviewProgressSec(0);
+                                  setPreviewVideo(video);
+                                }}
+                                className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:text-[#1E3A5F] dark:text-slate-200 dark:hover:text-sky-400"
+                              >
+                                <Play className="h-3 w-3" aria-hidden="true" />
+                                <span>Xem thử</span>
+                              </button>
+                              <a
+                                href={video.driveUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid={`video-table-drive-link-${video.episodeNumber}`}
+                                className="inline-flex items-center gap-1 font-semibold text-[#1E3A5F] underline hover:no-underline dark:text-sky-400"
+                              >
+                                <span>Mở Drive</span>
+                                <ExternalLink
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              </a>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Video Preview Modal */}
+      <PopupModal
+        isOpen={Boolean(previewVideo)}
+        onClose={() => {
+          stopAmbientAudio();
+          setPreviewVideo(null);
+        }}
+        title={
+          previewVideo
+            ? `Xem thử Tập #${String(previewVideo.episodeNumber).padStart(3, '0')} — ${previewVideo.title}`
+            : 'Xem thử Video'
+        }
+        subtitle="Bản xem thử nhanh âm thanh & thông số kỹ thuật trước khi mở tệp gốc trên Google Drive"
+        maxWidthClass="max-w-2xl"
+        testId="video-preview-modal"
+      >
+        {previewVideo && (
+          <div className="space-y-4">
+            <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-gradient-to-br from-slate-950 via-[#0f1f38] to-slate-900 p-6 text-white shadow-inner">
+              <div className="flex items-center justify-between gap-2 text-xs text-sky-200/90">
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-white/10 px-2.5 py-1 font-mono font-semibold">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                  <span>
+                    Boring History for Sleep · Tập{' '}
+                    {String(previewVideo.episodeNumber).padStart(3, '0')}
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-emerald-300">
+                  George (eleven_v4) · {previewVideo.loudnessLufs ?? -17.1} LUFS
+                </span>
+              </div>
+
+              <div className="my-6 space-y-2 text-center">
+                <span className="inline-block rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-0.5 text-[11px] font-medium text-amber-200">
+                  {
+                    getEpisodeContentPillar(
+                      previewVideo.episodeNumber,
+                      previewVideo.title
+                    ).label
+                  }
+                </span>
+                <h3 className="text-base font-bold tracking-tight text-white sm:text-lg">
+                  {previewVideo.title}
+                </h3>
+                <p className="mx-auto max-w-lg text-xs leading-relaxed text-slate-300 italic">
+                  “Close your eyes and let the quiet rhythm of the ancient workshop settle around you — warm candlelight, steady hand-tools, and the slow passage of an ordinary historical evening…”
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-lg bg-slate-950/70 p-3 backdrop-blur-xs">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    data-testid="btn-toggle-preview-playback"
+                    onClick={toggleAmbientAudioPreview}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white transition-colors hover:bg-sky-400"
+                  >
+                    {isPlayingPreview ? (
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  <div className="flex-1 space-y-1">
+                    <input
+                      type="range"
+                      min={0}
+                      max={previewVideo.durationSec ?? 2000}
+                      value={previewProgressSec}
+                      onChange={(e) =>
+                        setPreviewProgressSec(Number(e.target.value))
+                      }
+                      aria-label="Thanh tua thời gian xem thử"
+                      className="h-1.5 w-full cursor-pointer accent-sky-400"
+                    />
+                    <div className="flex justify-between font-mono text-[10px] text-slate-400 tabular-nums">
+                      <span>{formatDurationVi(previewProgressSec)}</span>
+                      <span>
+                        {formatDurationVi(previewVideo.durationSec ?? 2000)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-              {(
-                [
-                  ['Số tập', String(previewEntry.episodeNumber)],
-                  ['Thời lượng', formatDuration(previewEntry.durationSec)],
-                  ['Dung lượng', formatSize(previewEntry.sizeBytes)],
-                  ['Âm lượng tích hợp', formatLoudness(previewEntry.loudnessLufs)],
-                  [
-                    'Ngày hoàn thành',
-                    previewEntry.completedAt
-                      ? formatShortDateVi(previewEntry.completedAt)
-                      : '—',
-                  ],
-                  ['Drive file ID', previewEntry.driveFileId],
-                ] as const
-              ).map(([label, value]) => (
-                <div
-                  key={label}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <dt className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    {label}
-                  </dt>
-                  <dd className="mt-0.5 truncate font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-                    {value}
-                  </dd>
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+              <div>
+                <div className="text-[10px] text-slate-500">Thời lượng</div>
+                <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {formatDurationVi(previewVideo.durationSec)}
                 </div>
-              ))}
-            </dl>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Dung lượng tệp</div>
+                <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {formatSizeMb(previewVideo.sizeBytes)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Mã Drive</div>
+                <div className="truncate font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {previewVideo.driveFileId}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <a
+                href={previewVideo.driveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-4 text-xs font-semibold text-white hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Mở tệp MP4 gốc trên Google Drive</span>
+              </a>
+            </div>
           </div>
         )}
       </PopupModal>

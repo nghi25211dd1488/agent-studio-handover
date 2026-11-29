@@ -90,6 +90,24 @@ export function OfficeScene3D({
   });
 
   const [webglError, setWebglError] = useState(false);
+  const [isNarrowViewport, setIsNarrowViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 680 : false
+  );
+  const [labelModeOverride, setLabelModeOverride] = useState<
+    'auto' | 'compact' | 'expanded'
+  >('auto');
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsNarrowViewport(window.innerWidth < 680);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isCompactLabels =
+    labelModeOverride === 'compact' ||
+    (labelModeOverride === 'auto' && isNarrowViewport);
 
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
@@ -717,14 +735,12 @@ export function OfficeScene3D({
           );
           _projVec.project(camera);
           const inFront = _projVec.z < 1;
-          // Phone adaptation: clamp the projected label into the visible
-          // stage instead of hiding it when a desk sits outside the
-          // narrower phone frustum, so every seat stays selectable. The
-          // horizontal bounds leave room for the centered label itself:
-          // nameplates now carry a speech-bubble line up to max-w-[220px],
-          // so the margin must cover half of that (110px) or the bubble
-          // text gets clipped by the stage's overflow-hidden edges.
-          const labelHalfWidth = Math.min(112, rect.width / 2);
+          const labelW = labelEl.offsetWidth || 84;
+          const labelH = labelEl.offsetHeight || 24;
+          const labelHalfWidth = Math.min(
+            Math.ceil(labelW / 2) + 6,
+            rect.width / 2
+          );
           const sx = Math.max(
             labelHalfWidth,
             Math.min(
@@ -733,27 +749,20 @@ export function OfficeScene3D({
             )
           );
           let sy = Math.max(
-            18,
-            Math.min(rect.height - 18, ((-_projVec.y + 1) * 0.5) * rect.height)
+            labelH + 4,
+            Math.min(rect.height - 10, ((-_projVec.y + 1) * 0.5) * rect.height)
           );
 
           if (inFront) {
-            // De-collision with real plate geometry: nameplates are up to
-            // 220px wide and two lines tall, so center-distance checks
-            // under-separate them on narrow stages. Stack an overlapping
-            // plate directly above the one it hits (labels anchor at
-            // their bottom edge via translate(-50%, -100%)).
-            const labelW = labelEl.offsetWidth || 150;
-            const labelH = labelEl.offsetHeight || 36;
             let guard = 0;
             let collides = true;
-            while (collides && guard < 6) {
+            while (collides && guard < 8) {
               collides = false;
               for (const placed of placedLabels) {
                 const overlapX =
-                  Math.abs(sx - placed.x) < (labelW + placed.w) / 2;
+                  Math.abs(sx - placed.x) < (labelW + placed.w) / 2 + 3;
                 const overlapY =
-                  sy > placed.y - placed.h && sy - labelH < placed.y;
+                  sy > placed.y - placed.h - 2 && sy - labelH < placed.y + 2;
                 if (overlapX && overlapY) {
                   sy = placed.y - placed.h - 4;
                   collides = true;
@@ -761,7 +770,7 @@ export function OfficeScene3D({
               }
               guard += 1;
             }
-            sy = Math.max(labelH + 2, sy);
+            sy = Math.max(labelH + 4, sy);
             placedLabels.push({ x: sx, y: sy, w: labelW, h: labelH });
             labelEl.style.opacity = '1';
             labelEl.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0) translate(-50%, -100%)`;
@@ -843,6 +852,25 @@ export function OfficeScene3D({
         className="h-full w-full cursor-grab active:cursor-grabbing"
       />
 
+      {/* Floating HUD Toggle for Compact vs Expanded 3D Nameplates */}
+      <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="btn-toggle-3d-labels"
+          onClick={() =>
+            setLabelModeOverride((prev) => {
+              if (prev === 'auto') {
+                return isCompactLabels ? 'expanded' : 'compact';
+              }
+              return prev === 'compact' ? 'expanded' : 'compact';
+            })
+          }
+          className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-slate-300/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-2xs backdrop-blur-xs transition-colors hover:bg-white dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
+        >
+          <span>{isCompactLabels ? 'Nhãn: Gọn' : 'Nhãn: Chi tiết'}</span>
+        </button>
+      </div>
+
       {/* Projected Semantic DOM Nameplates with V2 Question `?` and Lock indicators */}
       <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
         {SEATS.map((seat) => {
@@ -855,8 +883,6 @@ export function OfficeScene3D({
           const isSelected = selectedRole === seat.roleKey;
           const isLocked = Boolean(presence?.locked ?? seat.standby);
 
-          // Speech bubble straight from the live presence: locked seats
-          // speak their lock reason, everyone else their bubbleText.
           const bubbleText = isLocked
             ? (presence?.lockReason ?? presence?.bubbleText ?? '')
             : (presence?.bubbleText ?? '');
@@ -877,6 +903,10 @@ export function OfficeScene3D({
                 ? 'bg-amber-500'
                 : 'bg-slate-400';
 
+          const showBubble = Boolean(
+            bubbleText && (!isCompactLabels || isSelected)
+          );
+
           return (
             <button
               key={seat.roleKey}
@@ -888,10 +918,12 @@ export function OfficeScene3D({
               aria-label={`Chọn bàn ${seat.name} (${statusText})`}
               data-testid={`scene-nameplate-${seat.roleKey}`}
               style={{ opacity: 0, left: 0, top: 0 }}
-              className={`pointer-events-auto absolute flex max-w-[220px] flex-col items-start gap-0.5 rounded border px-1.5 py-0.5 text-left shadow-2xs transition-colors ${
+              className={`pointer-events-auto absolute flex flex-col items-start gap-0.5 rounded-md border px-1.5 py-0.5 text-left shadow-2xs transition-colors ${
                 isSelected
-                  ? 'z-20 border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-400 dark:bg-sky-600'
-                  : 'border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
+                  ? 'z-30 max-w-[220px] border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-md dark:border-sky-400 dark:bg-sky-600'
+                  : isCompactLabels
+                    ? 'z-10 max-w-[115px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
+                    : 'z-10 max-w-[180px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
               }`}
             >
               <span className="flex items-center gap-1">
@@ -902,7 +934,9 @@ export function OfficeScene3D({
                   }`}
                 />
                 <span className="text-[10px] font-semibold leading-none whitespace-nowrap">
-                  {seat.shortTitle} · {seat.agentName}
+                  {isCompactLabels && !isSelected
+                    ? seat.shortTitle
+                    : `${seat.shortTitle} · ${seat.agentName}`}
                 </span>
                 {hasOpenQuestion && (
                   <span
@@ -919,13 +953,13 @@ export function OfficeScene3D({
                   />
                 )}
               </span>
-              {bubbleText && (
+              {showBubble && (
                 <span
                   data-testid={`scene-bubble-${seat.roleKey}`}
                   className={`text-[10px] leading-snug italic ${
                     isSelected
-                      ? 'text-white/90'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'line-clamp-2 text-white/90'
+                      : 'line-clamp-1 text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   “{bubbleText}”

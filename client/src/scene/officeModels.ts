@@ -133,7 +133,7 @@ export function createWallSignTexture(
 
   ctx.fillStyle = isDark ? '#bae6fd' : '#cbd5e1';
   ctx.font = '500 28px "Be Vietnam Pro", system-ui, sans-serif';
-  ctx.fillText('VĂN PHÒNG SẢN XUẤT NỘI DUNG AI · 5 GHẾ CHUYÊN TRÁCH', 512, 160);
+  ctx.fillText('VĂN PHÒNG SẢN XUẤT NỘI DUNG AI · 9 GHẾ CHUYÊN TRÁCH', 512, 160);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

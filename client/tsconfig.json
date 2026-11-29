@@ -1,15 +1,16 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
-    "types": ["bun-types", "react", "react-dom"],
-    "rootDir": "..",
+    "composite": true,
     "tsBuildInfoFile": "./.tsbuildinfo.client",
+    "baseUrl": "..",
     "paths": {
-      "@space/server/*": ["../server/src/*"],
-      "@space/privileged": ["../server/.generated/privileged.contract"]
+      "@hatch/space-sdk": ["./shared/space-sdk/index.ts"],
+      "@hatch/space-sdk/client": ["./shared/space-sdk/client.ts"],
+      "@hatch/space-sdk/fields": ["./shared/space-sdk/fields.ts"]
     }
   },
-  "include": ["src/**/*", "../server/src/**/*"]
+  "include": ["src", "../server/src", "../shared"]
 }

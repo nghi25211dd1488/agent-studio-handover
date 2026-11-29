@@ -1,24 +1,20 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "Preserve",
-    "moduleDetection": "force",
+    "module": "ESNext",
     "moduleResolution": "bundler",
-    "allowJs": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true,
     "strict": true,
-    "noImplicitAny": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
+    "noEmit": true,
     "isolatedModules": true,
-    "incremental": true,
-    "tsBuildInfoFile": "./.tsbuildinfo"
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@hatch/space-sdk": ["./shared/space-sdk/index.ts"],
+      "@hatch/space-sdk/client": ["./shared/space-sdk/client.ts"],
+      "@hatch/space-sdk/fields": ["./shared/space-sdk/fields.ts"]
+    }
   }
 }

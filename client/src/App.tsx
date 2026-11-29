@@ -551,6 +551,7 @@ export function App() {
           <DispatchBoard
             jobs={jobs}
             messages={messages}
+            approvals={approvals}
             activeFilter={boardFilter}
             onChangeFilter={setBoardFilter}
             selectedRoleFilter={roleFilter}

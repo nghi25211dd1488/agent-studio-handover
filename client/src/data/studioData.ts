@@ -11,15 +11,17 @@ import type {
   RoleKey,
   SeatConfig,
 } from '../types/studio';
-import portraitSol from '../assets/images/portrait_sol_scriptwriter_1795871362262.jpg';
-import portraitSol2 from '../assets/images/portrait_bien_kich_2.jpg';
-import portraitReview from '../assets/images/portrait_hydro_researcher_1795871363202.jpg';
-import portraitAnda from '../assets/images/portrait_anda_producer_1795871364853.jpg';
-import portraitAnda2 from '../assets/images/portrait_san_xuat_2.jpg';
-import portraitAnda3 from '../assets/images/portrait_san_xuat_3.jpg';
-import portraitMuseQa from '../assets/images/portrait_muse_qa_1795871365528.jpg';
-import portraitJudge from '../assets/images/portrait_neon_standby_1795871366137.jpg';
-import portraitLuna from '../assets/images/portrait_luna_editor.jpg';
+import {
+  andaPortrait as portraitAnda,
+  hydroPortrait as portraitReview,
+  lunaPortrait as portraitLuna,
+  musePortrait as portraitMuseQa,
+  neonPortrait as portraitJudge,
+  prod2Portrait as portraitAnda2,
+  prod3Portrait as portraitAnda3,
+  sol2Portrait as portraitSol2,
+  solPortrait as portraitSol,
+} from '../assets/seatPortraits';
 
 export const SEATS: SeatConfig[] = [
   {
@@ -299,3 +301,169 @@ export const ACTION_MAPPINGS: ActionMapping[] = [
       'Đăng ký video đã hoàn thiện vào Kho video (idempotent theo số tập — đăng ký lại thì cập nhật, không tạo trùng)',
   },
 ];
+
+export type ContentPillarKey =
+  | 'roman-greece'
+  | 'medieval-europe'
+  | 'victorian-19c'
+  | 'egypt-mesopotamia'
+  | 'maritime-navigation'
+  | 'east-asia-silk-road'
+  | 'crafts-artisans'
+  | 'science-observatories';
+
+export interface ContentPillarMeta {
+  key: ContentPillarKey;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+}
+
+export const CONTENT_PILLARS: ContentPillarMeta[] = [
+  {
+    key: 'roman-greece',
+    label: 'La Mã & Hy Lạp cổ đại',
+    shortLabel: 'La Mã & Hy Lạp',
+    badgeClass:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300',
+  },
+  {
+    key: 'medieval-europe',
+    label: 'Châu Âu Trung cổ',
+    shortLabel: 'Trung cổ',
+    badgeClass:
+      'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300',
+  },
+  {
+    key: 'victorian-19c',
+    label: 'Thời kỳ Victoria & Thế kỷ 19',
+    shortLabel: 'Victoria & TK 19',
+    badgeClass:
+      'border-purple-200 bg-purple-50 text-purple-800 dark:border-purple-800/70 dark:bg-purple-950/40 dark:text-purple-300',
+  },
+  {
+    key: 'egypt-mesopotamia',
+    label: 'Ai Cập & Lưỡng Hà cổ đại',
+    shortLabel: 'Ai Cập & Lưỡng Hà',
+    badgeClass:
+      'border-yellow-200 bg-yellow-50 text-yellow-800 dark:border-yellow-800/70 dark:bg-yellow-950/40 dark:text-yellow-300',
+  },
+  {
+    key: 'maritime-navigation',
+    label: 'Hàng hải & Hải đăng cổ',
+    shortLabel: 'Hàng hải',
+    badgeClass:
+      'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-300',
+  },
+  {
+    key: 'east-asia-silk-road',
+    label: 'Con đường Tơ lụa & Á Đông',
+    shortLabel: 'Tơ lụa & Á Đông',
+    badgeClass:
+      'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-300',
+  },
+  {
+    key: 'crafts-artisans',
+    label: 'Thủ công & Xưởng nghề cổ',
+    shortLabel: 'Xưởng nghề cổ',
+    badgeClass:
+      'border-orange-200 bg-orange-50 text-orange-800 dark:border-orange-800/70 dark:bg-orange-950/40 dark:text-orange-300',
+  },
+  {
+    key: 'science-observatories',
+    label: 'Thiên văn, Thư viện & Tri thức cổ',
+    shortLabel: 'Tri thức & Thiên văn',
+    badgeClass:
+      'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/40 dark:text-indigo-300',
+  },
+];
+
+export const CONTENT_PILLAR_BY_KEY: Record<ContentPillarKey, ContentPillarMeta> =
+  CONTENT_PILLARS.reduce(
+    (acc, item) => {
+      acc[item.key] = item;
+      return acc;
+    },
+    {} as Record<ContentPillarKey, ContentPillarMeta>
+  );
+
+export function getEpisodeContentPillar(
+  episodeNumber?: number,
+  title = ''
+): ContentPillarMeta {
+  const lower = title.toLowerCase();
+  if (
+    lower.includes('roman') ||
+    lower.includes('rome') ||
+    lower.includes('pompeii') ||
+    lower.includes('greek') ||
+    lower.includes('athens')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['roman-greece'];
+  }
+  if (
+    lower.includes('medieval') ||
+    lower.includes('monk') ||
+    lower.includes('monastery') ||
+    lower.includes('castle')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['medieval-europe'];
+  }
+  if (
+    lower.includes('lighthouse') ||
+    lower.includes('sailor') ||
+    lower.includes('navigator') ||
+    lower.includes('ship') ||
+    lower.includes('harbor') ||
+    lower.includes('canal') ||
+    lower.includes('sea chart')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['maritime-navigation'];
+  }
+  if (
+    lower.includes('egypt') ||
+    lower.includes('nile') ||
+    lower.includes('mesopotamia') ||
+    lower.includes('babylon') ||
+    lower.includes('papyrus')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['egypt-mesopotamia'];
+  }
+  if (
+    lower.includes('silk road') ||
+    lower.includes('china') ||
+    lower.includes('japan') ||
+    lower.includes('edo') ||
+    lower.includes('tea') ||
+    lower.includes('porcelain')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['east-asia-silk-road'];
+  }
+  if (
+    lower.includes('victorian') ||
+    lower.includes('19th-century') ||
+    lower.includes('1880s') ||
+    lower.includes('sleeper train') ||
+    lower.includes('lamplighter')
+  ) {
+    return CONTENT_PILLAR_BY_KEY['victorian-19c'];
+  }
+  if (typeof episodeNumber === 'number') {
+    if (episodeNumber >= 1 && episodeNumber <= 11)
+      return CONTENT_PILLAR_BY_KEY['roman-greece'];
+    if (episodeNumber >= 12 && episodeNumber <= 21)
+      return CONTENT_PILLAR_BY_KEY['medieval-europe'];
+    if (episodeNumber >= 22 && episodeNumber <= 31)
+      return CONTENT_PILLAR_BY_KEY['victorian-19c'];
+    if (episodeNumber >= 32 && episodeNumber <= 41)
+      return CONTENT_PILLAR_BY_KEY['egypt-mesopotamia'];
+    if (episodeNumber >= 42 && episodeNumber <= 51)
+      return CONTENT_PILLAR_BY_KEY['maritime-navigation'];
+    if (episodeNumber >= 52 && episodeNumber <= 65)
+      return CONTENT_PILLAR_BY_KEY['east-asia-silk-road'];
+    if (episodeNumber >= 66 && episodeNumber <= 82)
+      return CONTENT_PILLAR_BY_KEY['crafts-artisans'];
+  }
+  return CONTENT_PILLAR_BY_KEY['science-observatories'];
+}
+

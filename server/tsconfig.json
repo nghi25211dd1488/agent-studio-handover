@@ -1,14 +1,15 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022"],
-    "types": ["bun-types"],
-    "outDir": "./dist",
-    "rootDir": ".",
+    "types": ["node"],
+    "composite": true,
     "tsBuildInfoFile": "./.tsbuildinfo.server",
+    "baseUrl": "..",
     "paths": {
-      "@space/privileged": ["./.generated/privileged.contract"]
+      "@hatch/space-sdk": ["./shared/space-sdk/index.ts"],
+      "@hatch/space-sdk/client": ["./shared/space-sdk/client.ts"],
+      "@hatch/space-sdk/fields": ["./shared/space-sdk/fields.ts"]
     }
   },
-  "include": ["src/**/*", ".generated/**/*"]
+  "include": ["src", "../shared"]
 }

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../../server/src/actions";
 import { ArrowRight, ArrowUpRight, Inbox, Send, Trash2 } from 'lucide-react';
 import { SEAT_BY_KEY, SEATS } from '../data/studioData';

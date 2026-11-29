@@ -237,6 +237,58 @@ export function OfficeFloorPlan({
             onHintChange={setMoveHint}
           />
 
+          {/* Quick 9-Seat Switcher Bar (especially ergonomic on mobile viewports) */}
+          <div
+            data-testid="office-seat-quick-strip"
+            className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-950/70"
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedRole(null)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                selectedRole === null
+                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+              }`}
+            >
+              <span>Toàn cảnh (9)</span>
+            </button>
+            {SEATS.map((seat) => {
+              const isSelected = selectedRole === seat.roleKey;
+              const runningJob = getDeskCurrentJob(jobs, seat.roleKey);
+              const waitingJob = getDeskWaitingJob(jobs, seat.roleKey);
+              const dotClass = runningJob
+                ? 'bg-emerald-500'
+                : waitingJob
+                  ? 'bg-amber-500'
+                  : 'bg-slate-400';
+              return (
+                <button
+                  key={seat.roleKey}
+                  type="button"
+                  data-testid={`quick-strip-seat-${seat.roleKey}`}
+                  onClick={() =>
+                    setSelectedRole((prev) =>
+                      prev === seat.roleKey ? null : seat.roleKey
+                    )
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                    isSelected
+                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isSelected ? 'bg-white' : dotClass
+                    }`}
+                  />
+                  <span>{seat.shortTitle}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/60 px-4 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
             <span className="min-w-0 truncate">{moveHint}</span>
             {inspectedSeat && (

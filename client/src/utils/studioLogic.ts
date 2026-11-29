@@ -383,9 +383,11 @@ export function validateStudioPolicy(params: {
 
   // Rule 4: RULE_NO_HYDROGEN_FINAL — the review seat (kiem-duyet,
   // DeepSeek) only reviews scripts; handing it a final-output brief
-  // (voice recording / video build) breaks the closed loop.
+  // (voice recording / video build) without a review step breaks the closed loop.
+  const isReviewBrief = /(soát|kiểm duyệt|chuyển sản xuất)/i.test(params.brief);
   if (
     (params.targetRoleKey === 'kiem-duyet' &&
+      !isReviewBrief &&
       /(đọc giọng|thu âm|dựng video|xuất bản|master)/i.test(params.brief)) ||
     /hydrogen.*(sản phẩm cuối|xuất bản|dựng video|đọc giọng)/i.test(params.brief)
   ) {

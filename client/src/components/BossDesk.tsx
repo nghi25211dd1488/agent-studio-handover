@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../../server/src/actions";
 import {
   AlertOctagon,
