@@ -179,12 +179,13 @@ export function buildRelayHandoffProposal(
   const lang = job.language ?? 'VI';
 
   if (job.roleKey === 'kiem-duyet') {
+    const fixedVoice = lang === 'EN' ? 'George' : 'Dũng Anda';
     return {
       suggestedNextRoleKey: nextRoleKey,
       summary: `Kiểm duyệt — DeepSeek V4.1 Flash (xhigh) đã soát xong nội dung "${job.title}" (an toàn ru ngủ, bám sử liệu trong JSON của pack, liền mạch, đủ độ dài). Đạt chuẩn — sẵn sàng bàn giao sang ghế kế tiếp.`,
       suggestedNextBrief:
         isProductionRoleKey(nextRoleKey)
-          ? `Tập ${epNum} ${lang} — Tiếp quản bản thảo đã qua Kiểm duyệt (${job.title}): đọc giọng theo pack (eleven_v4) + nhạc nền ngay từ đầu + dựng video → Drive`
+          ? `Tập ${epNum} ${lang} — Tiếp quản bản thảo đã qua Kiểm duyệt (${job.title}): đọc giọng cố định ${fixedVoice} (eleven_v4) + nhạc nền ngay từ đầu + dựng video → Drive`
           : `Tập ${epNum} ${lang} — Tiếp quản kết quả kiểm duyệt cho "${job.title}" tại ghế ${nextRoleKey}`,
     };
   }

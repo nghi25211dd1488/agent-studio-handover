@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDispatch,
   addJobMessage,
@@ -10,6 +10,7 @@ import {
   getStudio,
   promoteDispatch,
   raiseQuestion,
+  registerVideo,
   requestRevision,
   setJobPolicyViolationsForPreview,
   submitForApproval,
@@ -40,9 +41,36 @@ import {
   computeDaysUntilExpiry,
   computePipelineAnalytics,
   computeStudioStats,
-  findNextAutoPilotAction,
   groupJobsByStatus,
 } from './utils/studioLogic';
+import {
+  computeDepartmentFlowSummary,
+  DEFAULT_AUTOMATION_POLICY,
+  planNextAutomationActions,
+  type AutomationLogEntry,
+  type AutomationPolicy,
+  type PlannedAutomationAction,
+} from './utils/workflowEngine';
+
+const ACTION_BADGE_MAP: Record<PlannedAutomationAction['kind'], string> = {
+  complete_and_register_video: 'KHO VIDEO',
+  jev_auto_approve: 'JEV DUYỆT',
+  submit_completed_job: 'TRÌNH DUYỆT',
+  start_idle_lane_job: 'CÂN BẰNG LÀN',
+  bump_running_job: '+1 BƯỚC',
+  promote_dispatch: 'NÂNG BRIEF',
+};
+
+const EMPTY_STUDIO: StudioData = {
+  jobs: [],
+  dispatches: [],
+  approvals: [],
+  questions: [],
+  presences: [],
+  resources: [],
+  messages: [],
+  videos: [],
+};
 
 export function App() {
   const [studio, setStudio] = useState<StudioData | null>(null);
@@ -59,7 +87,15 @@ export function App() {
   const [isResourceDrawerOpen, setIsResourceDrawerOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
+  // Closed-Loop Workflow Automation State
   const [isAutoPilotActive, setIsAutoPilotActive] = useState(false);
+  const [isRunningCycle, setIsRunningCycle] = useState(false);
+  const runningCycleRef = useRef(false);
+  const [automationPolicy, setAutomationPolicy] = useState<AutomationPolicy>(
+    DEFAULT_AUTOMATION_POLICY
+  );
+  const [automationLog, setAutomationLog] = useState<AutomationLogEntry[]>([]);
+
   const [lastHealthSyncAt, setLastHealthSyncAt] = useState<string>(() =>
     new Date().toISOString()
   );
@@ -73,9 +109,14 @@ export function App() {
     setNotice(message);
   }, []);
 
+  const appendAutomationLogs = useCallback((entries: AutomationLogEntry[]) => {
+    if (entries.length === 0) return;
+    setAutomationLog((prev) => [...entries, ...prev].slice(0, 24));
+  }, []);
+
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 3600);
+    const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -104,7 +145,7 @@ export function App() {
         setStudio(data);
         if (isManualRefresh) {
           showNotice(
-            'Đã đồng bộ toàn bộ dữ liệu hệ thống v2 (getStudio: jobs, dispatches, approvals, questions, presences, resources, messages).'
+            'Đã đồng bộ toàn bộ dữ liệu hệ thống v2 (getStudio: jobs, dispatches, approvals, questions, presences, resources, messages, videos).'
           );
         }
       } finally {
@@ -119,13 +160,11 @@ export function App() {
     void loadStudio(false);
   }, [loadStudio]);
 
-  // Closed-loop live board (owner request): silently re-read the whole
-  // studio every 5 seconds so pipeline progress pushed by the workers
-  // shows up without a manual refresh. Failures keep the last good
-  // snapshot; the next tick retries.
+  // Closed-loop live board polling every 5 seconds
   useEffect(() => {
     let cancelled = false;
     const intervalId = window.setInterval(() => {
+      if (runningCycleRef.current) return;
       void (async () => {
         try {
           const data = await getStudio();
@@ -155,8 +194,6 @@ export function App() {
     [showNotice]
   );
 
-  // Automated 60-minute health refresh timer stays active even while the
-  // Resource Drawer is closed (Space standing behavior).
   useEffect(() => {
     const intervalId = window.setInterval(() => {
       void handleCheckResourceHealth({ silent: true });
@@ -286,7 +323,6 @@ export function App() {
     );
   };
 
-  // Space v4: per-job message thread (addJobMessage)
   const handleAddJobMessage = async (jobId: string, body: string) => {
     const next = await addJobMessage({ jobId, sender: 'boss', body });
     setStudio(next);
@@ -312,56 +348,182 @@ export function App() {
     }
   };
 
-  const jobs = studio?.jobs ?? [];
-  const dispatches = studio?.dispatches ?? [];
-  const approvals = studio?.approvals ?? [];
-  const questions = studio?.questions ?? [];
-  const presences = studio?.presences ?? [];
-  const resources = studio?.resources ?? [];
-  const messages = studio?.messages ?? [];
-  const videos = studio?.videos ?? [];
+  const currentStudio = studio ?? EMPTY_STUDIO;
+  const jobs = currentStudio.jobs;
+  const dispatches = currentStudio.dispatches;
+  const approvals = currentStudio.approvals;
+  const questions = currentStudio.questions;
+  const presences = currentStudio.presences;
+  const resources = currentStudio.resources;
+  const messages = currentStudio.messages;
+  const videos = currentStudio.videos;
+
+  /**
+   * Executes 1..N prioritized closed-loop actions sequentially against the 15 inviolable server actions,
+   * keeping SQLite state strictly consistent and appending structured telemetry to the Automation Log.
+   */
+  const executePlannedAutomationCycle = useCallback(
+    async (maxActions: number) => {
+      if (runningCycleRef.current) return;
+      runningCycleRef.current = true;
+      setIsRunningCycle(true);
+
+      try {
+        let latestStudio = studio ?? (await getStudio());
+        const actions = planNextAutomationActions(
+          latestStudio,
+          automationPolicy,
+          maxActions
+        );
+
+        if (actions.length === 0) {
+          showNotice(
+            'Động cơ Tự động hóa: Mọi làn đang ổn định hoặc đang chờ Chủ Studio chốt các ngoại lệ QA / câu hỏi mở.'
+          );
+          return;
+        }
+
+        const newLogs: AutomationLogEntry[] = [];
+
+        for (const action of actions) {
+          const nowIso = new Date().toISOString();
+          try {
+            if (action.kind === 'complete_and_register_video') {
+              await addJobMessage({
+                jobId: action.jobId,
+                sender: 'coordinator',
+                roleKey: 'phan-xu',
+                body: `[JEV COMPLETE] Tập ${action.episodeNumber} vượt qua cổng nghiệm thu QA. Tự động đóng việc & nạp vào Kho Video.`,
+              });
+              await updateJobStatus({ id: action.jobId, status: 'done' });
+              latestStudio = await registerVideo({
+                episodeNumber: action.episodeNumber,
+                title: action.title,
+                driveFileId: action.driveFileId,
+                driveUrl: action.driveUrl,
+                durationSec: action.durationSec,
+                sizeBytes: action.sizeBytes,
+                loudnessLufs: action.loudnessLufs,
+                completedAt: nowIso,
+                jobId: action.jobId,
+              });
+            } else if (action.kind === 'jev_auto_approve') {
+              await addJobMessage({
+                jobId: action.sourceJobId,
+                sender: 'coordinator',
+                roleKey: 'phan-xu',
+                body: action.jevNote,
+              });
+              latestStudio = await approveAndHandoff({
+                approvalId: action.approvalId,
+                targetRoleKey: action.targetRoleKey,
+                overrideBrief: action.overrideBrief,
+                autoStart: action.autoStart,
+              });
+            } else if (action.kind === 'submit_completed_job') {
+              await addJobMessage({
+                jobId: action.jobId,
+                sender: 'coordinator',
+                roleKey: 'phan-xu',
+                body: action.jevNote,
+              });
+              latestStudio = await submitForApproval({
+                jobId: action.jobId,
+                fromRoleKey: action.fromRoleKey,
+                suggestedNextRoleKey: action.suggestedNextRoleKey,
+                summary: action.summary,
+                suggestedNextBrief: action.suggestedNextBrief,
+                artifactIds: action.artifactIds,
+              });
+            } else if (action.kind === 'start_idle_lane_job') {
+              latestStudio = await updateJobStatus({
+                id: action.jobId,
+                status: 'running',
+              });
+            } else if (action.kind === 'bump_running_job') {
+              latestStudio = await bumpJobProgress({ id: action.jobId });
+            } else if (action.kind === 'promote_dispatch') {
+              latestStudio = await promoteDispatch({ id: action.dispatchId });
+            }
+
+            newLogs.push({
+              id: `auto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: nowIso,
+              kind: action.kind,
+              badge: ACTION_BADGE_MAP[action.kind],
+              summary: action.reason,
+            });
+          } catch (err) {
+            const msg =
+              err instanceof Error ? err.message : 'Lỗi thực thi tác vụ tự động';
+            newLogs.push({
+              id: `auto-err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: nowIso,
+              kind: action.kind,
+              badge: 'CHẶN QA',
+              summary: `${action.reason} — Bị chặn: ${msg}`,
+            });
+          }
+        }
+
+        setStudio(latestStudio);
+        appendAutomationLogs(newLogs);
+
+        if (newLogs.length === 1) {
+          showNotice(`[${newLogs[0]!.badge}] ${newLogs[0]!.summary}`);
+        } else if (newLogs.length > 1) {
+          showNotice(
+            `Chu kỳ tự động đã thực thi ${newLogs.length} tác vụ song song: ${newLogs
+              .map((l) => l.badge)
+              .join(' · ')}.`
+          );
+        }
+      } finally {
+        runningCycleRef.current = false;
+        setIsRunningCycle(false);
+      }
+    },
+    [studio, automationPolicy, appendAutomationLogs, showNotice]
+  );
 
   const handleRunSingleAutoPilotStep = useCallback(async () => {
-    const candidate = findNextAutoPilotAction(jobs);
-    if (!candidate) {
-      showNotice(
-        'Dây chuyền Auto-Pilot: Toàn bộ việc đang chạy đã đạt 100% bước tiến độ hoặc đang chờ Chủ Studio phê duyệt.'
-      );
-      return;
-    }
+    await executePlannedAutomationCycle(1);
+  }, [executePlannedAutomationCycle]);
 
-    if (candidate.type === 'bump_progress') {
-      const next = await bumpJobProgress({ id: candidate.jobId });
-      setStudio(next);
-      showNotice(
-        `Auto-Pilot (+1 bước): Đã đẩy tiến độ cho "${candidate.jobTitle}" tại ghế ${candidate.roleKey} (bumpJobProgress).`
-      );
-    } else {
-      const next = await updateJobStatus({
-        id: candidate.jobId,
-        status: 'running',
-      });
-      setStudio(next);
-      showNotice(
-        `Auto-Pilot (Khởi chạy): Đã chuyển "${candidate.jobTitle}" từ xếp hàng sang Đang chạy tại ghế ${candidate.roleKey} (updateJobStatus).`
-      );
-    }
-  }, [jobs, showNotice]);
+  const handleRunSmartBatchCycle = useCallback(async () => {
+    await executePlannedAutomationCycle(3);
+  }, [executePlannedAutomationCycle]);
 
-  // Live Multi-Agent Auto-Pilot simulation timer (every 8 seconds when toggled on)
+  // Continuous Auto-Pilot interval respects automationPolicy.tickIntervalSec
   useEffect(() => {
     if (!isAutoPilotActive) return;
+    const intervalMs = automationPolicy.tickIntervalSec * 1000;
     const intervalId = window.setInterval(() => {
-      void handleRunSingleAutoPilotStep();
-    }, 8000);
+      void executePlannedAutomationCycle(1);
+    }, intervalMs);
     return () => window.clearInterval(intervalId);
-  }, [isAutoPilotActive, handleRunSingleAutoPilotStep]);
+  }, [
+    isAutoPilotActive,
+    automationPolicy.tickIntervalSec,
+    executePlannedAutomationCycle,
+  ]);
+
+  const handleChangeAutomationPolicy = useCallback(
+    (patch: Partial<AutomationPolicy>) => {
+      setAutomationPolicy((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
 
   const stats = useMemo(() => computeStudioStats(jobs), [jobs]);
   const grouped = useMemo(() => groupJobsByStatus(jobs), [jobs]);
   const pipelineAnalytics = useMemo(
     () => computePipelineAnalytics(jobs, questions, approvals),
     [jobs, questions, approvals]
+  );
+  const flowSummary = useMemo(
+    () => computeDepartmentFlowSummary(currentStudio, automationPolicy),
+    [currentStudio, automationPolicy]
   );
 
   const pendingApprovalCount = useMemo(
@@ -373,7 +535,8 @@ export function App() {
     [questions]
   );
   const openMessageCount = useMemo(
-    () => messages.filter((m) => m.sender === 'boss' && m.status === 'open').length,
+    () =>
+      messages.filter((m) => m.sender === 'boss' && m.status === 'open').length,
     [messages]
   );
   const completedVideoCount = videos.length;
@@ -416,8 +579,6 @@ export function App() {
         onJumpToMessages={() => setActiveTab('dispatch')}
       />
 
-      {/* Global Command Palette (⌘K) — searches real getStudio data,
-          including the Space extension sections for briefs and resources */}
       <CommandPaletteModal
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
@@ -442,7 +603,6 @@ export function App() {
         onCheckResourceHealth={() => void handleCheckResourceHealth()}
       />
 
-      {/* Slide-Over Drawer: Giao việc mới (Brief Intake Desk) */}
       <SlideDrawer
         isOpen={isBriefDrawerOpen}
         onClose={() => setIsBriefDrawerOpen(false)}
@@ -458,7 +618,6 @@ export function App() {
         />
       </SlideDrawer>
 
-      {/* Slide-Over Drawer: Nguồn AI (Resource Room) */}
       <SlideDrawer
         isOpen={isResourceDrawerOpen}
         onClose={() => setIsResourceDrawerOpen(false)}
@@ -473,7 +632,6 @@ export function App() {
         />
       </SlideDrawer>
 
-      {/* Floating Toast Notification */}
       {notice && (
         <div className="pointer-events-none fixed right-4 bottom-5 z-40 max-w-sm">
           <div
@@ -486,7 +644,6 @@ export function App() {
         </div>
       )}
 
-      {/* Main Focused Workspace Canvas — one tab at a time */}
       <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
         {isLoading ? (
           <div aria-busy="true" className="space-y-4">
@@ -498,13 +655,19 @@ export function App() {
             <LobbyOverview
               stats={stats}
               analytics={pipelineAnalytics}
+              flowSummary={flowSummary}
               runningJobs={grouped.running}
               queuedJobs={grouped.queued}
               isAutoPilotActive={isAutoPilotActive}
+              isRunningCycle={isRunningCycle}
+              automationPolicy={automationPolicy}
+              automationLog={automationLog}
+              onChangeAutomationPolicy={handleChangeAutomationPolicy}
               onToggleAutoPilot={() => setIsAutoPilotActive((prev) => !prev)}
               onRunSingleAutoPilotStep={() =>
                 void handleRunSingleAutoPilotStep()
               }
+              onRunSmartBatchCycle={() => void handleRunSmartBatchCycle()}
               onSelectStatusFilter={(status) => {
                 setBoardFilter(status);
                 setActiveTab('dispatch');
@@ -514,12 +677,9 @@ export function App() {
                 setBoardFilter('all');
                 setActiveTab('dispatch');
               }}
+              onOpenVault={() => setActiveTab('videos')}
             />
 
-            {/* Restored 3D office (scene/OfficeScene3D via OfficeFloorPlan):
-                prominent in the Boss Desk overview so opening the Space
-                shows the 3D office with the 6 real seats immediately.
-                The same section stays available on its own office tab. */}
             <OfficeFloorPlan
               jobs={jobs}
               presences={presences}

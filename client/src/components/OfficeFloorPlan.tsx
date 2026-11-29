@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Building2,
   Eye,
   Footprints,
   Lock,
@@ -10,7 +11,13 @@ import {
 } from 'lucide-react';
 import { SEAT_BY_KEY, SEATS } from '../data/studioData';
 import { OfficeScene3D } from '../scene/OfficeScene3D';
-import type { OfficeMovementMode } from '../scene/officeLayout';
+import {
+  DEPARTMENT_ORDER,
+  DEPARTMENTS,
+  getDepartmentForRole,
+  type DepartmentKey,
+  type OfficeMovementMode,
+} from '../scene/officeLayout';
 import type {
   AgentPresence,
   AgentQuestion,
@@ -59,6 +66,13 @@ const PRESENCE_BADGE: Record<
   },
 };
 
+const DEPT_ACCENT_BAR: Record<DepartmentKey, string> = {
+  writing: 'bg-sky-600 dark:bg-sky-400',
+  qa: 'bg-indigo-600 dark:bg-indigo-400',
+  production: 'bg-emerald-600 dark:bg-emerald-400',
+  executive: 'bg-amber-600 dark:bg-amber-400',
+};
+
 function SeatAvatar({
   seat,
   isLocked,
@@ -71,7 +85,7 @@ function SeatAvatar({
   const [imgError, setImgError] = useState(false);
 
   return (
-    <div className="relative h-12 w-12 shrink-0">
+    <div className="relative h-11 w-11 shrink-0">
       <div className="h-full w-full overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
         {imgError ? (
           <div className="flex h-full w-full items-center justify-center text-slate-500 dark:text-slate-400">
@@ -90,7 +104,6 @@ function SeatAvatar({
         )}
       </div>
 
-      {/* Amber ? indicator when seat has an open AgentQuestion (Section 5 & 9) */}
       {hasOpenQuestion && (
         <span
           data-testid={`seat-question-mark-${seat.roleKey}`}
@@ -101,7 +114,6 @@ function SeatAvatar({
         </span>
       )}
 
-      {/* Lock indicator for a locked seat (Section 5 & 9) */}
       {isLocked && (
         <span
           data-testid={`seat-lock-icon-${seat.roleKey}`}
@@ -122,12 +134,38 @@ export function OfficeFloorPlan({
   isDark,
 }: OfficeFloorPlanProps) {
   const [selectedRole, setSelectedRole] = useState<RoleKey | null>(null);
+  const [selectedDepartment, setSelectedDepartment] =
+    useState<DepartmentKey | null>(null);
   const [movementMode, setMovementMode] = useState<OfficeMovementMode>('auto');
   const [moveHint, setMoveHint] = useState<string>(
-    'Kéo để xoay góc nhìn · Nhấp bàn/nhân vật hoặc chọn ghế bên phải để soi · Nhấp nền sàn để di chuyển'
+    '4 phòng ban tách biệt vách kính · Chọn phòng hoặc bàn để soi 3D · Kéo để xoay góc nhìn'
   );
 
   const inspectedSeat = selectedRole ? SEAT_BY_KEY[selectedRole] : null;
+  const inspectedDept = selectedDepartment
+    ? DEPARTMENTS[selectedDepartment]
+    : null;
+
+  const handleSelectRole = (roleKey: RoleKey | null) => {
+    setSelectedRole(roleKey);
+    if (roleKey) {
+      setSelectedDepartment(getDepartmentForRole(roleKey));
+    }
+  };
+
+  const handleSelectDepartment = (deptKey: DepartmentKey | null) => {
+    setSelectedRole(null);
+    setSelectedDepartment(deptKey);
+    if (deptKey) {
+      setMoveHint(
+        `Đang quan sát ${DEPARTMENTS[deptKey].name} — ${DEPARTMENTS[deptKey].subtitle}.`
+      );
+    } else {
+      setMoveHint(
+        'Góc toàn cảnh 4 phòng ban: Kịch bản & Biên tập · Kiểm duyệt & QA · Xưởng Sản xuất · Phòng Phán Xử.'
+      );
+    }
+  };
 
   return (
     <section
@@ -135,14 +173,18 @@ export function OfficeFloorPlan({
       aria-labelledby="heading-khu-b"
       className="scroll-mt-20 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900"
     >
-      {/* Standardized Module Header Bar + Integrated 3D Controls */}
+      {/* Header Bar + Movement Controls */}
       <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900/60">
         <div className="flex flex-wrap items-center gap-2.5">
+          <Building2
+            className="h-4 w-4 text-[#1E3A5F] dark:text-sky-400"
+            aria-hidden="true"
+          />
           <h1
             id="heading-khu-b"
             className="text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-slate-50"
           >
-            Văn phòng 3D · 9 Ghế chuyên trách
+            Văn phòng 3D · 4 Phòng ban · 9 Ghế chuyên trách
           </h1>
         </div>
 
@@ -157,7 +199,7 @@ export function OfficeFloorPlan({
               onClick={() => {
                 setMovementMode('auto');
                 setMoveHint(
-                  'Chế độ tự do: ghế có việc ngồi tại bàn, ghế rảnh đi lại trao đổi quanh văn phòng.'
+                  'Chế độ tự do: ghế có việc ngồi tại phòng, ghế rảnh đi lại qua hành lang trung tâm.'
                 );
               }}
               className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -167,7 +209,7 @@ export function OfficeFloorPlan({
               }`}
             >
               <Footprints className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Tự do di chuyển</span>
+              <span>Tự do</span>
             </button>
 
             <button
@@ -175,7 +217,7 @@ export function OfficeFloorPlan({
               onClick={() => {
                 setMovementMode('meeting');
                 setMoveHint(
-                  'Họp bàn trung tâm: các ghế có bàn tập trung tại bàn họp.'
+                  'Họp bàn trung tâm: 9 ghế tập trung tại sảnh điều phối.'
                 );
               }}
               className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -185,7 +227,7 @@ export function OfficeFloorPlan({
               }`}
             >
               <Users className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Họp bàn trung tâm</span>
+              <span>Họp sảnh</span>
             </button>
 
             <button
@@ -193,7 +235,7 @@ export function OfficeFloorPlan({
               onClick={() => {
                 setMovementMode('desks');
                 setMoveHint(
-                  'Về bàn làm việc: tất cả ghế quay về vị trí bàn chuyên trách của mình.'
+                  'Về bàn làm việc: toàn bộ 9 ghế quay về đúng phòng ban chuyên trách.'
                 );
               }}
               className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -203,15 +245,15 @@ export function OfficeFloorPlan({
               }`}
             >
               <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Về bàn làm việc</span>
+              <span>Về phòng</span>
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => setSelectedRole(null)}
+            onClick={() => handleSelectDepartment(null)}
             className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-              selectedRole === null
+              selectedRole === null && selectedDepartment === null
                 ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
@@ -222,9 +264,69 @@ export function OfficeFloorPlan({
         </div>
       </div>
 
-      {/* Unified 2-Pane Split: Left 3D Stage (7 cols) + Right 6-Seat Presence Directory (5 cols) */}
+      {/* Department Camera Switcher Bar */}
+      <div
+        data-testid="office-department-bar"
+        className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-200 bg-white px-4 py-2 dark:border-slate-800 dark:bg-slate-950/60"
+      >
+        <button
+          type="button"
+          data-testid="dept-camera-all"
+          onClick={() => handleSelectDepartment(null)}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+            selectedDepartment === null && selectedRole === null
+              ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          <span>Toàn cảnh · 4 phòng</span>
+        </button>
+
+        {DEPARTMENT_ORDER.map((deptKey) => {
+          const dept = DEPARTMENTS[deptKey];
+          const busyCount = dept.members.filter((m) =>
+            Boolean(getDeskCurrentJob(jobs, m))
+          ).length;
+          const isActive = selectedDepartment === deptKey && selectedRole === null;
+
+          return (
+            <button
+              key={deptKey}
+              type="button"
+              data-testid={`dept-camera-${deptKey}`}
+              onClick={() =>
+                handleSelectDepartment(isActive ? null : deptKey)
+              }
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                isActive
+                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${
+                  isActive ? 'bg-white' : DEPT_ACCENT_BAR[deptKey]
+                }`}
+              />
+              <span>{dept.shortName}</span>
+              <span
+                className={`font-mono text-[10px] tabular-nums ${
+                  isActive
+                    ? 'text-white/85'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {busyCount}/{dept.members.length}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 2-Pane Split: Left 3D Stage (7 cols) + Right Department-Grouped 9-Seat Roster (5 cols) */}
       <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-        {/* Left Pane: Unobstructed 3D Virtual Office */}
+        {/* Left Pane: 3D Virtual Office */}
         <div className="flex min-w-0 flex-col lg:col-span-7">
           <OfficeScene3D
             jobs={jobs}
@@ -232,27 +334,17 @@ export function OfficeFloorPlan({
             questions={questions}
             isDark={isDark}
             selectedRole={selectedRole}
+            selectedDepartment={selectedDepartment}
             movementMode={movementMode}
-            onSelectRole={setSelectedRole}
+            onSelectRole={handleSelectRole}
             onHintChange={setMoveHint}
           />
 
-          {/* Quick 9-Seat Switcher Bar (especially ergonomic on mobile viewports) */}
+          {/* Quick 9-Seat Switcher Bar */}
           <div
             data-testid="office-seat-quick-strip"
             className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-950/70"
           >
-            <button
-              type="button"
-              onClick={() => setSelectedRole(null)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                selectedRole === null
-                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-500 dark:bg-sky-600'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-              }`}
-            >
-              <span>Toàn cảnh (9)</span>
-            </button>
             {SEATS.map((seat) => {
               const isSelected = selectedRole === seat.roleKey;
               const runningJob = getDeskCurrentJob(jobs, seat.roleKey);
@@ -268,9 +360,7 @@ export function OfficeFloorPlan({
                   type="button"
                   data-testid={`quick-strip-seat-${seat.roleKey}`}
                   onClick={() =>
-                    setSelectedRole((prev) =>
-                      prev === seat.roleKey ? null : seat.roleKey
-                    )
+                    handleSelectRole(isSelected ? null : seat.roleKey)
                   }
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                     isSelected
@@ -291,172 +381,244 @@ export function OfficeFloorPlan({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/60 px-4 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
             <span className="min-w-0 truncate">{moveHint}</span>
-            {inspectedSeat && (
+            {(inspectedSeat || inspectedDept) && (
               <div
                 data-testid="selected-desk-inspector"
-                className="flex items-center gap-2 shrink-0"
+                className="flex shrink-0 items-center gap-2"
               >
                 <span className="font-medium text-slate-900 dark:text-slate-100">
-                  Đang soi: {inspectedSeat.name}
+                  Đang soi:{' '}
+                  {inspectedSeat ? inspectedSeat.name : inspectedDept?.name}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedRole(null)}
+                  onClick={() => handleSelectDepartment(null)}
                   className="font-medium text-[#1E3A5F] underline hover:no-underline dark:text-sky-400"
                 >
-                  Về góc toàn cảnh 3D
+                  Về toàn cảnh
                 </button>
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Pane: Standardized 6-Seat Presence Roster (bubbleText, ?, lockReason, activeJobId) */}
-        <div className="min-w-0 divide-y divide-slate-200 lg:col-span-5 dark:divide-slate-800">
-          {SEATS.map((seat) => {
-            const presence = presences.find((p) => p.roleKey === seat.roleKey);
-            const openQuestion = questions.find(
-              (q) => q.fromRoleKey === seat.roleKey && q.status === 'open'
-            );
-            const activeJobFromPresence = presence?.activeJobId
-              ? jobs.find((j) => j.id === presence.activeJobId) ?? null
-              : null;
-            const activeJob =
-              activeJobFromPresence ??
-              getDeskCurrentJob(jobs, seat.roleKey) ??
-              getDeskWaitingJob(jobs, seat.roleKey);
-            const completedCount = getDeskCompletedCount(jobs, seat.roleKey);
-
-            const isLocked = Boolean(presence?.locked ?? seat.standby);
-            const lockReason =
-              presence?.lockReason ?? seat.standbyReason ?? 'Ghế đang tạm dừng';
-            const seatStatus: SeatPresenceStatus =
-              presence?.seatStatus ??
-              (isLocked ? 'locked' : activeJob ? 'working' : 'idle');
-            const badgeMeta = PRESENCE_BADGE[seatStatus];
-            const isSelected = selectedRole === seat.roleKey;
+        {/* Right Pane: Department-Grouped 9-Seat Roster (synced with selected department) */}
+        <div className="min-w-0 max-h-[640px] overflow-y-auto divide-y divide-slate-200 lg:col-span-5 dark:divide-slate-800">
+          {selectedDepartment && (
+            <div className="flex items-center justify-between gap-2 bg-sky-50/70 px-4 py-2 text-xs dark:bg-sky-950/40">
+              <span className="font-semibold text-[#1E3A5F] dark:text-sky-300">
+                Đang xem: {DEPARTMENTS[selectedDepartment].name}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectDepartment(null)}
+                className="font-medium text-slate-600 underline hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                Xem cả 4 phòng
+              </button>
+            </div>
+          )}
+          {(selectedDepartment ? [selectedDepartment] : DEPARTMENT_ORDER).map(
+            (deptKey) => {
+            const dept = DEPARTMENTS[deptKey];
+            const deptSeats = dept.members
+              .map((rk) => SEAT_BY_KEY[rk])
+              .filter((s): s is SeatConfig => Boolean(s));
+            const activeInDept = deptSeats.filter((s) =>
+              Boolean(getDeskCurrentJob(jobs, s.roleKey))
+            ).length;
+            const isDeptFocused =
+              selectedDepartment === deptKey && selectedRole === null;
 
             return (
-              <article
-                key={seat.roleKey}
-                data-testid={`desk-${seat.roleKey}`}
-                onClick={() =>
-                  setSelectedRole(isSelected ? null : seat.roleKey)
-                }
-                className={`cursor-pointer px-4 py-3 transition-colors ${
-                  isSelected
-                    ? 'bg-sky-50/70 dark:bg-sky-950/30'
-                    : isLocked
-                      ? 'bg-slate-50/70 hover:bg-slate-100/70 dark:bg-slate-900/40 dark:hover:bg-slate-800/50'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                }`}
+              <div
+                key={deptKey}
+                data-testid={`department-roster-${deptKey}`}
+                className="divide-y divide-slate-100 dark:divide-slate-800/80"
               >
-                <div className="flex items-start gap-3">
-                  <SeatAvatar
-                    seat={seat}
-                    isLocked={isLocked}
-                    hasOpenQuestion={Boolean(openQuestion)}
-                  />
+                {/* Department Group Header */}
+                <div
+                  className={`flex items-center justify-between gap-2 px-4 py-2 transition-colors ${
+                    isDeptFocused
+                      ? 'bg-sky-50/80 dark:bg-sky-950/40'
+                      : 'bg-slate-50/90 dark:bg-slate-900/80'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectDepartment(deptKey)}
+                    className="flex min-w-0 items-center gap-2 text-left"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-3.5 w-1 shrink-0 rounded-full ${DEPT_ACCENT_BAR[deptKey]}`}
+                    />
+                    <span className="truncate text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                      {dept.name}
+                    </span>
+                  </button>
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-600 tabular-nums dark:text-slate-400">
+                    {activeInDept}/{deptSeats.length} đang chạy
+                  </span>
+                </div>
 
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          {seat.name}
-                        </h3>
-                        <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                          ({seat.roleKey})
-                        </span>
-                      </div>
+                {/* Member Seats inside this Department */}
+                {deptSeats.map((seat) => {
+                  const presence = presences.find(
+                    (p) => p.roleKey === seat.roleKey
+                  );
+                  const openQuestion = questions.find(
+                    (q) => q.fromRoleKey === seat.roleKey && q.status === 'open'
+                  );
+                  const activeJobFromPresence = presence?.activeJobId
+                    ? (jobs.find((j) => j.id === presence.activeJobId) ?? null)
+                    : null;
+                  const activeJob =
+                    activeJobFromPresence ??
+                    getDeskCurrentJob(jobs, seat.roleKey) ??
+                    getDeskWaitingJob(jobs, seat.roleKey);
+                  const completedCount = getDeskCompletedCount(
+                    jobs,
+                    seat.roleKey
+                  );
 
-                      <div className="flex items-center gap-1.5">
-                        {openQuestion && (
-                          <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-200">
-                            ? Câu hỏi mở
-                          </span>
-                        )}
-                        <span
-                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium ${badgeMeta.classes}`}
-                        >
-                          {isLocked && (
-                            <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                          )}
-                          <span>{badgeMeta.label}</span>
-                        </span>
-                      </div>
-                    </div>
+                  const isLocked = Boolean(presence?.locked ?? seat.standby);
+                  const lockReason =
+                    presence?.lockReason ??
+                    seat.standbyReason ??
+                    'Ghế đang tạm dừng';
+                  const seatStatus: SeatPresenceStatus =
+                    presence?.seatStatus ??
+                    (isLocked ? 'locked' : activeJob ? 'working' : 'idle');
+                  const badgeMeta = PRESENCE_BADGE[seatStatus];
+                  const isSelected = selectedRole === seat.roleKey;
 
-                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      Model: {seat.model}
-                    </p>
-
-                    {/* Speech Bubble (bubbleText from AgentPresence) */}
-                    {presence?.bubbleText && (
-                      <div
-                        data-testid={`seat-bubble-${seat.roleKey}`}
-                        className="flex items-start gap-1.5 rounded-lg border border-slate-200/90 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
-                      >
-                        <MessageCircle
-                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1E3A5F] dark:text-sky-400"
-                          aria-hidden="true"
+                  return (
+                    <article
+                      key={seat.roleKey}
+                      data-testid={`desk-${seat.roleKey}`}
+                      onClick={() =>
+                        handleSelectRole(isSelected ? null : seat.roleKey)
+                      }
+                      className={`cursor-pointer px-4 py-2.5 transition-colors ${
+                        isSelected
+                          ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                          : isLocked
+                            ? 'bg-slate-50/70 hover:bg-slate-100/70 dark:bg-slate-900/40 dark:hover:bg-slate-800/50'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <SeatAvatar
+                          seat={seat}
+                          isLocked={isLocked}
+                          hasOpenQuestion={Boolean(openQuestion)}
                         />
-                        <span className="italic">“{presence.bubbleText}”</span>
-                      </div>
-                    )}
 
-                    {/* Lock Reason (khi ghế bị khóa) + Việc trên bàn (activeJobId) */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0 flex-1">
-                        {isLocked && (
-                          <p
-                            data-testid={`seat-lock-reason-${seat.roleKey}`}
-                            className="font-medium text-amber-800 dark:text-amber-300"
-                          >
-                            Khóa: {lockReason}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-slate-500 dark:text-slate-400">
-                            Việc trên bàn:
-                          </span>
-                          {activeJob ? (
-                            <>
-                              <span className="font-medium text-slate-900 dark:text-slate-100">
-                                {activeJob.title}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="text-xs font-semibold text-slate-900 sm:text-sm dark:text-slate-100">
+                                {seat.name}
+                              </h3>
+                              <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                                ({seat.roleKey})
                               </span>
-                              <StatusBadge variant={activeJob.status} />
-                            </>
-                          ) : (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              Bàn trống · đã xong{' '}
-                              <strong className="font-mono text-slate-700 dark:text-slate-300">
-                                {completedCount}
-                              </strong>{' '}
-                              việc
-                            </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              {openQuestion && (
+                                <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-200">
+                                  ? Câu hỏi mở
+                                </span>
+                              )}
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${badgeMeta.classes}`}
+                              >
+                                {isLocked && (
+                                  <Lock
+                                    className="h-2.5 w-2.5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>{badgeMeta.label}</span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            Model: {seat.model}
+                          </p>
+
+                          {presence?.bubbleText && (
+                            <div
+                              data-testid={`seat-bubble-${seat.roleKey}`}
+                              className="flex items-start gap-1.5 rounded-md border border-slate-200/80 bg-slate-50 px-2 py-1 text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                            >
+                              <MessageCircle
+                                className="mt-0.5 h-3 w-3 shrink-0 text-[#1E3A5F] dark:text-sky-400"
+                                aria-hidden="true"
+                              />
+                              <span className="line-clamp-2 italic">
+                                “{presence.bubbleText}”
+                              </span>
+                            </div>
                           )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="min-w-0 flex-1">
+                              {isLocked && (
+                                <p
+                                  data-testid={`seat-lock-reason-${seat.roleKey}`}
+                                  className="font-medium text-amber-800 dark:text-amber-300"
+                                >
+                                  Khóa: {lockReason}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-slate-500 dark:text-slate-400">
+                                  Trên bàn:
+                                </span>
+                                {activeJob ? (
+                                  <>
+                                    <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                                      {activeJob.title}
+                                    </span>
+                                    <StatusBadge variant={activeJob.status} />
+                                  </>
+                                ) : (
+                                  <span className="text-slate-500 dark:text-slate-400">
+                                    Trống · xong{' '}
+                                    <strong className="font-mono text-slate-700 dark:text-slate-300">
+                                      {completedCount}
+                                    </strong>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              aria-label={seat.agentName}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectRole(seat.roleKey);
+                              }}
+                              className={`shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                                isSelected
+                                  ? 'bg-[#1E3A5F] text-white dark:bg-sky-600'
+                                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {seat.agentName}
+                            </button>
+                          </div>
                         </div>
                       </div>
-
-                      <button
-                        type="button"
-                        aria-label={seat.agentName}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedRole(seat.roleKey);
-                        }}
-                        className={`shrink-0 rounded px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
-                          isSelected
-                            ? 'bg-[#1E3A5F] text-white dark:bg-sky-600'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {seat.agentName}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </article>
+                    </article>
+                  );
+                })}
+              </div>
             );
           })}
         </div>

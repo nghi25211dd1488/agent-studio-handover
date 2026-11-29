@@ -3,11 +3,17 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  CheckCircle2,
   FastForward,
+  Film,
+  Layers,
   Pause,
   Play,
+  SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { SEAT_BY_KEY, SEATS } from '../data/studioData';
+import type { DepartmentKey } from '../scene/officeLayout';
 import type { Job, JobStatus, RoleKey } from '../types/studio';
 import {
   calculateProgressPercent,
@@ -15,19 +21,31 @@ import {
   type PipelineAnalytics,
   type StudioStats,
 } from '../utils/studioLogic';
+import type {
+  AutomationLogEntry,
+  AutomationPolicy,
+  ClosedLoopFlowSummary,
+} from '../utils/workflowEngine';
 import { SlideDrawer } from './SlideDrawer';
 import { StatusBadge } from './StatusBadge';
 
 interface LobbyOverviewProps {
   stats: StudioStats;
   analytics: PipelineAnalytics;
+  flowSummary: ClosedLoopFlowSummary;
   runningJobs: Job[];
   queuedJobs: Job[];
   isAutoPilotActive: boolean;
+  isRunningCycle: boolean;
+  automationPolicy: AutomationPolicy;
+  automationLog: AutomationLogEntry[];
+  onChangeAutomationPolicy: (patch: Partial<AutomationPolicy>) => void;
   onToggleAutoPilot: () => void;
   onRunSingleAutoPilotStep: () => void;
+  onRunSmartBatchCycle: () => void;
   onSelectStatusFilter: (status: JobStatus) => void;
   onSelectSeatFilter?: (roleKey: RoleKey) => void;
+  onOpenVault?: () => void;
 }
 
 const PIPELINE_STATION_ORDER: RoleKey[] = [
@@ -38,19 +56,49 @@ const PIPELINE_STATION_ORDER: RoleKey[] = [
   'san-xuat-2',
   'san-xuat-3',
   'kiem-chung',
+  'bien-tap',
   'phan-xu',
 ];
+
+const DEPT_DOT_CLASSES: Record<DepartmentKey, string> = {
+  writing: 'bg-sky-600 dark:bg-sky-400',
+  qa: 'bg-indigo-600 dark:bg-indigo-400',
+  production: 'bg-emerald-600 dark:bg-emerald-400',
+  executive: 'bg-amber-600 dark:bg-amber-400',
+};
+
+const LOG_BADGE_CLASSES: Record<AutomationLogEntry['kind'], string> = {
+  complete_and_register_video:
+    'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+  jev_auto_approve:
+    'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200',
+  submit_completed_job:
+    'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
+  start_idle_lane_job:
+    'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+  bump_running_job:
+    'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  promote_dispatch:
+    'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300',
+};
 
 export function LobbyOverview({
   stats,
   analytics,
+  flowSummary,
   runningJobs,
   queuedJobs,
   isAutoPilotActive,
+  isRunningCycle,
+  automationPolicy,
+  automationLog,
+  onChangeAutomationPolicy,
   onToggleAutoPilot,
   onRunSingleAutoPilotStep,
+  onRunSmartBatchCycle,
   onSelectStatusFilter,
   onSelectSeatFilter,
+  onOpenVault,
 }: LobbyOverviewProps) {
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
 
@@ -107,15 +155,47 @@ export function LobbyOverview({
 
   const activePipelineJobs = [...runningJobs, ...queuedJobs];
 
+  const policyToggles: {
+    key: keyof Omit<AutomationPolicy, 'tickIntervalSec'>;
+    label: string;
+    desc: string;
+  }[] = [
+    {
+      key: 'autoBalanceLanes',
+      label: 'Tự cân bằng làn song song (2 Biên kịch · 3 Sản xuất)',
+      desc: 'Tự động rút tập kế tiếp từ hàng đợi khi bất kỳ ghế nào rảnh.',
+    },
+    {
+      key: 'autoSubmitCompleted',
+      label: 'Tự động trình duyệt & chọn làn tối ưu khi đạt 100%',
+      desc: 'Định tuyến sang làn Sản xuất ít tải nhất và ghi phán quyết mở đầu.',
+    },
+    {
+      key: 'jevAutoApproveSafe',
+      label: 'Người Phán Xử Jev tự duyệt khi đạt 4/4 luật cứng QA',
+      desc: 'Tự động bàn giao các thẻ sạch QA; thẻ vi phạm hoặc có câu hỏi mở luôn giữ lại.',
+    },
+    {
+      key: 'autoRegisterCompletedVideo',
+      label: 'Tự động nạp Kho Video khi Kiểm chứng hoàn tất',
+      desc: 'Đóng thẻ QA và gọi registerVideo (idempotent theo số tập).',
+    },
+    {
+      key: 'autoPromoteDispatches',
+      label: 'Tự động nâng Brief hàng chờ khi ghế dưới 2 việc',
+      desc: 'Chuyển brief mới từ Quầy tiếp nhận vào hàng đợi thi công.',
+    },
+  ];
+
   return (
     <>
       <section
         id="khu-a"
-        aria-label="Tổng quan dây chuyền sản xuất"
+        aria-label="Tổng quan dây chuyền sản xuất và điều phối tự động hóa"
         className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
       >
+        {/* Top Row: 6 KPI Tiles + Automation Engine Controls */}
         <div className="flex flex-col divide-y divide-slate-200 lg:flex-row lg:items-center lg:justify-between lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-          {/* Compact 6-State Counter Strip */}
           <div className="grid flex-1 grid-cols-3 divide-x divide-y divide-slate-100 sm:grid-cols-6 sm:divide-y-0 dark:divide-slate-800">
             {statTiles.map((tile) => (
               <button
@@ -125,7 +205,7 @@ export function LobbyOverview({
                 data-testid={tile.testId}
                 className="flex flex-col justify-center px-3.5 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
-                <span className="text-[11px] font-medium text-slate-500 truncate dark:text-slate-400">
+                <span className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   {tile.label}
                 </span>
                 <span
@@ -137,18 +217,30 @@ export function LobbyOverview({
             ))}
           </div>
 
-          {/* Slim Auto-Pilot + Analytics Drawer Trigger */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 lg:justify-end">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                disabled={isRunningCycle}
                 onClick={onRunSingleAutoPilotStep}
                 data-testid="btn-step-autopilot"
-                title="Đẩy tiến độ thêm 1 nhịp"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                title="Thực thi 1 bước ưu tiên cao nhất trong luồng tự động hóa"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Chạy 1 nhịp</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isRunningCycle}
+                onClick={onRunSmartBatchCycle}
+                data-testid="btn-batch-cycle"
+                title="Thực thi đồng thời tối đa 3 hành động thông minh trên các làn song song"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#1E3A5F] px-2.5 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#162d4b] disabled:opacity-50 dark:border-sky-500 dark:bg-sky-600 dark:hover:bg-sky-500"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isRunningCycle ? 'Đang xử lý...' : 'Chu kỳ 3 làn'}</span>
               </button>
 
               <button
@@ -165,7 +257,7 @@ export function LobbyOverview({
                 {isAutoPilotActive ? (
                   <>
                     <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Auto-Pilot</span>
+                    <span>Auto-Pilot ({automationPolicy.tickIntervalSec}s)</span>
                   </>
                 ) : (
                   <>
@@ -183,18 +275,99 @@ export function LobbyOverview({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 text-xs font-semibold text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Dây chuyền ({analytics.overallCompletionPercent}%)</span>
+              <span>Luồng &amp; Luật ({analytics.overallCompletionPercent}%)</span>
             </button>
+          </div>
+        </div>
+
+        {/* Bottom Row: Closed-Loop 4-Department Flow Strip -> Kho Video */}
+        <div
+          data-testid="closed-loop-flow-strip"
+          className="space-y-2 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950/40"
+        >
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {flowSummary.stages.map((stage, idx) => (
+              <div key={stage.key} className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid={`flow-stage-${stage.key}`}
+                  onClick={() => setIsAnalyticsOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 shrink-0 rounded-full ${DEPT_DOT_CLASSES[stage.key]}`}
+                  />
+                  <div className="leading-tight">
+                    <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                      {stage.shortName}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                      {stage.key === 'executive'
+                        ? `${stage.waitingCount} chờ duyệt`
+                        : `${stage.activeLanes}/${stage.capacity} làn · ${stage.queuedCount} chờ`}
+                    </div>
+                  </div>
+                </button>
+                {idx < flowSummary.stages.length - 1 && (
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+            ))}
+
+            <ArrowRight
+              className="h-3.5 w-3.5 shrink-0 text-slate-400"
+              aria-hidden="true"
+            />
+
+            <button
+              type="button"
+              data-testid="flow-stage-vault"
+              onClick={onOpenVault}
+              className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-left transition-colors hover:bg-emerald-50 dark:border-emerald-800/70 dark:bg-emerald-950/40"
+            >
+              <Film
+                className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+              <div className="leading-tight">
+                <div className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                  Kho Video
+                </div>
+                <div className="font-mono text-[10px] font-semibold text-emerald-700 tabular-nums dark:text-emerald-300">
+                  {flowSummary.vaultCount}/{flowSummary.vaultTarget} tập
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* Live Next Planned Action Preview */}
+          <div
+            data-testid="next-planned-action-preview"
+            className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300"
+          >
+            <Sparkles
+              className="h-3.5 w-3.5 shrink-0 text-[#1E3A5F] dark:text-sky-400"
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {flowSummary.nextPlannedAction
+                ? `Tác vụ tự động kế tiếp: ${flowSummary.nextPlannedAction.reason}`
+                : 'Chu trình tự động ổn định — không còn tác vụ chờ xử lý.'}
+            </span>
           </div>
         </div>
       </section>
 
-      {/* Pipeline Topology & Active Queue Slide-Over Drawer */}
+      {/* Pipeline Topology, Automation Policy & Live Execution Log Drawer */}
       <SlideDrawer
         isOpen={isAnalyticsOpen}
         onClose={() => setIsAnalyticsOpen(false)}
-        title="Phân tích dây chuyền sản xuất"
-        subtitle={`Hoàn thành ${analytics.overallCompletionPercent}% · Chuẩn QA ${analytics.qaCompliancePercent}% · ~${analytics.estimatedNarrationMinutes} phút thu âm`}
+        title="Điều phối Luồng & Tự động hóa"
+        subtitle={`Hoàn thành ${analytics.overallCompletionPercent}% · Chuẩn QA ${analytics.qaCompliancePercent}% · Sản xuất ${flowSummary.parallelProductionBusy}/3 làn · Biên kịch ${flowSummary.parallelWritingBusy}/2 làn`}
         testId="pipeline-analytics-drawer"
       >
         <div className="space-y-6">
@@ -217,9 +390,123 @@ export function LobbyOverview({
             </div>
           )}
 
-          {/* 5 AI Seat Workloads */}
+          {/* Automation Policy Engine Controls */}
+          <div
+            data-testid="automation-policy-panel"
+            className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/60"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal
+                  className="h-4 w-4 text-[#1E3A5F] dark:text-sky-400"
+                  aria-hidden="true"
+                />
+                <h3 className="text-xs font-bold tracking-wide text-slate-800 uppercase dark:text-slate-100">
+                  Quy tắc Tự động hóa (Closed-Loop Engine)
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-950">
+                {([3, 6, 10] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    data-testid={`tick-interval-${sec}`}
+                    onClick={() =>
+                      onChangeAutomationPolicy({ tickIntervalSec: sec })
+                    }
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                      automationPolicy.tickIntervalSec === sec
+                        ? 'bg-[#1E3A5F] text-white dark:bg-sky-600'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {policyToggles.map((item) => {
+                const enabled = automationPolicy[item.key];
+                return (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-200/80 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {item.label}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.desc}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid={`policy-toggle-${item.key}`}
+                      checked={enabled}
+                      onChange={(e) =>
+                        onChangeAutomationPolicy({
+                          [item.key]: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F] dark:border-slate-600 dark:bg-slate-800"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Live Automation Execution Log */}
+          <div className="space-y-2.5" data-testid="automation-execution-log">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                Nhật ký điều phối tự động
+              </h3>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                {automationLog.length} sự kiện
+              </span>
+            </div>
+
+            {automationLog.length === 0 ? (
+              <div className="flex items-center gap-2 rounded-xl border border-dashed border-slate-200 p-3.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <CheckCircle2 className="h-4 w-4 shrink-0 opacity-70" />
+                <span>
+                  Nhấn “Chạy 1 nhịp” hoặc “Chu kỳ 3 làn” để xem động cơ tự động hóa điều phối và ghi nhật ký trực tiếp.
+                </span>
+              </div>
+            ) : (
+              <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                {automationLog.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <span
+                        className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${LOG_BADGE_CLASSES[entry.kind]}`}
+                      >
+                        {entry.badge}
+                      </span>
+                      <p className="leading-snug text-slate-800 dark:text-slate-200">
+                        {entry.summary}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                      {formatShortDateVi(entry.timestamp)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 9 AI Seat Workloads */}
           <div className="space-y-2.5" data-testid="pipeline-topology-bar">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wide dark:text-slate-400">
+            <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
               Tải công việc theo 9 ghế
             </h3>
             <div className="space-y-2">
@@ -258,11 +545,14 @@ export function LobbyOverview({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex shrink-0 items-center gap-2">
                       <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums dark:text-slate-300">
                         {seat.standby ? 'Khóa' : `${load.utilizationPercent}%`}
                       </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      <ArrowRight
+                        className="h-3.5 w-3.5 text-slate-400"
+                        aria-hidden="true"
+                      />
                     </div>
                   </button>
                 );
@@ -273,7 +563,7 @@ export function LobbyOverview({
           {/* Active Running & Queued Pipeline */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wide dark:text-slate-400">
+              <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
                 Đang chạy &amp; Xếp hàng
               </h3>
               <span className="font-mono text-xs text-slate-500 tabular-nums">
@@ -287,7 +577,7 @@ export function LobbyOverview({
               </p>
             ) : (
               <div className="space-y-2.5">
-                {activePipelineJobs.map((job) => {
+                {activePipelineJobs.slice(0, 12).map((job) => {
                   const seat = SEAT_BY_KEY[job.roleKey];
                   const percent = calculateProgressPercent(job);
                   return (

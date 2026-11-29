@@ -14,12 +14,16 @@ import { getDeskCurrentJob, getDeskWaitingJob } from '../utils/studioLogic';
 import {
   clampWalkablePoint,
   createInitialAgentStates,
+  DEPARTMENT_ORDER,
+  DEPARTMENTS,
   OVERVIEW_CAMERA,
+  PIPELINE_FLOW_POINTS,
   resolveAgentGoal,
   ROAM_WAYPOINTS,
   stepAgentMotion,
   WORKSTATION_LAYOUTS,
   type AgentMotionState,
+  type DepartmentKey,
   type OfficeMovementMode,
 } from './officeLayout';
 import {
@@ -27,6 +31,7 @@ import {
   buildOfficeShell,
   buildWorkstation,
   createContactShadowTexture,
+  createDepartmentPlaqueTexture,
   createFloorWoodTexture,
   createWallSignTexture,
   type AgentRig,
@@ -39,6 +44,7 @@ interface OfficeScene3DProps {
   questions: AgentQuestion[];
   isDark: boolean;
   selectedRole: RoleKey | null;
+  selectedDepartment?: DepartmentKey | null;
   movementMode: OfficeMovementMode;
   onSelectRole: (roleKey: RoleKey | null) => void;
   onHintChange?: (hint: string) => void;
@@ -66,12 +72,32 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function sampleFlowTrack(t: number, out: { x: number; z: number }): void {
+  const segCount = PIPELINE_FLOW_POINTS.length - 1;
+  if (segCount <= 0) {
+    out.x = 0;
+    out.z = 0.55;
+    return;
+  }
+  const wrapped = ((t % 1) + 1) % 1;
+  const scaled = wrapped * segCount;
+  const idx = Math.min(segCount - 1, Math.floor(scaled));
+  const localT = scaled - idx;
+  const p0 = PIPELINE_FLOW_POINTS[idx]!;
+  const p1 = PIPELINE_FLOW_POINTS[idx + 1]!;
+  out.x = p0.x + (p1.x - p0.x) * localT;
+  out.z = p0.z + (p1.z - p0.z) * localT;
+}
+
+const _flowSample = { x: 0, z: 0.55 };
+
 export function OfficeScene3D({
   jobs,
   presences,
   questions,
   isDark,
   selectedRole,
+  selectedDepartment = null,
   movementMode,
   onSelectRole,
   onHintChange,
@@ -90,24 +116,11 @@ export function OfficeScene3D({
   });
 
   const [webglError, setWebglError] = useState(false);
-  const [isNarrowViewport, setIsNarrowViewport] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 680 : false
-  );
   const [labelModeOverride, setLabelModeOverride] = useState<
-    'auto' | 'compact' | 'expanded'
-  >('auto');
+    'compact' | 'expanded'
+  >('compact');
 
-  useEffect(() => {
-    const onResize = () => {
-      setIsNarrowViewport(window.innerWidth < 680);
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const isCompactLabels =
-    labelModeOverride === 'compact' ||
-    (labelModeOverride === 'auto' && isNarrowViewport);
+  const isCompactLabels = labelModeOverride === 'compact';
 
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
@@ -121,6 +134,11 @@ export function OfficeScene3D({
   const selectedRoleRef = useRef<RoleKey | null>(selectedRole);
   selectedRoleRef.current = selectedRole;
 
+  const selectedDepartmentRef = useRef<DepartmentKey | null>(
+    selectedDepartment
+  );
+  selectedDepartmentRef.current = selectedDepartment;
+
   const movementModeRef = useRef<OfficeMovementMode>(movementMode);
   movementModeRef.current = movementMode;
 
@@ -130,15 +148,15 @@ export function OfficeScene3D({
   const onHintChangeRef = useRef(onHintChange);
   onHintChangeRef.current = onHintChange;
 
-  const cameraGlideRef = useRef<((roleKey: RoleKey | null) => void) | null>(
-    null
-  );
+  const cameraGlideRef = useRef<
+    ((roleKey: RoleKey | null, deptKey: DepartmentKey | null) => void) | null
+  >(null);
   const themeSyncRef = useRef<((dark: boolean) => void) | null>(null);
   const clearCustomTargetsRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    cameraGlideRef.current?.(selectedRole);
-  }, [selectedRole]);
+    cameraGlideRef.current?.(selectedRole, selectedDepartment);
+  }, [selectedRole, selectedDepartment]);
 
   useEffect(() => {
     themeSyncRef.current?.(isDark);
@@ -167,7 +185,7 @@ export function OfficeScene3D({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.96;
+    renderer.toneMappingExposure = 0.98;
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
@@ -187,7 +205,7 @@ export function OfficeScene3D({
     const darkBg = 0x0b1220;
     const bgHex = isDarkRef.current ? darkBg : lightBg;
     scene.background = new THREE.Color(bgHex);
-    scene.fog = new THREE.Fog(bgHex, 15, 34);
+    scene.fog = new THREE.Fog(bgHex, 20, 44);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -196,13 +214,13 @@ export function OfficeScene3D({
 
     const computeFov = (w: number, h: number) => {
       const aspect = w / Math.max(h, 1);
-      return aspect < 1.15 ? 50 : 39;
+      return aspect < 1.15 ? 52 : 40;
     };
     const camera = new THREE.PerspectiveCamera(
       computeFov(initialWidth, initialHeight),
       initialWidth / initialHeight,
       0.2,
-      60
+      72
     );
     camera.position.set(
       OVERVIEW_CAMERA.pos.x,
@@ -219,15 +237,15 @@ export function OfficeScene3D({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.minDistance = 3.2;
-    controls.maxDistance = 17.5;
-    controls.minPolarAngle = 0.35;
-    controls.maxPolarAngle = Math.PI / 2.25;
+    controls.maxDistance = 24.5;
+    controls.minPolarAngle = 0.32;
+    controls.maxPolarAngle = Math.PI / 2.22;
     controls.update();
 
     const hemiLight = new THREE.HemisphereLight(
       isDarkRef.current ? 0x93c5fd : 0xe0f2fe,
       isDarkRef.current ? 0x1e293b : 0x8f7e6a,
-      isDarkRef.current ? 0.65 : 0.62
+      isDarkRef.current ? 0.68 : 0.64
     );
     scene.add(hemiLight);
 
@@ -235,21 +253,21 @@ export function OfficeScene3D({
       0xfff4e0,
       isDarkRef.current ? 1.15 : 1.08
     );
-    keyLight.position.set(-7.5, 11.5, 7.5);
+    keyLight.position.set(-9.5, 13.5, 9.5);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 28;
-    keyLight.shadow.camera.left = -9;
-    keyLight.shadow.camera.right = 9;
-    keyLight.shadow.camera.top = 7;
-    keyLight.shadow.camera.bottom = -7;
+    keyLight.shadow.camera.far = 36;
+    keyLight.shadow.camera.left = -12;
+    keyLight.shadow.camera.right = 12;
+    keyLight.shadow.camera.top = 9;
+    keyLight.shadow.camera.bottom = -9;
     keyLight.shadow.bias = -0.0005;
     keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xc7d2fe, 0.42);
-    rimLight.position.set(7.5, 5.5, -6.5);
+    const rimLight = new THREE.DirectionalLight(0xc7d2fe, 0.44);
+    rimLight.position.set(9.5, 6.5, -7.5);
     scene.add(rimLight);
 
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -275,7 +293,7 @@ export function OfficeScene3D({
       destRingMat
     );
     destRing.rotation.x = -Math.PI / 2;
-    destRing.position.y = 0.035;
+    destRing.position.y = 0.036;
     scene.add(destRing);
     let destRingFade = 0;
 
@@ -315,15 +333,15 @@ export function OfficeScene3D({
     let agentStates: Record<RoleKey, AgentMotionState> =
       createInitialAgentStates(jobsRef.current);
     const waypointIndexes: Record<RoleKey, number> = {
-      'bien-kich': 0,
-      'bien-kich-2': 6,
+      'bien-kich': -1,
+      'bien-kich-2': -1,
       'kiem-duyet': 2,
       'san-xuat': 4,
-      'san-xuat-2': 1,
+      'san-xuat-2': -1,
       'san-xuat-3': 3,
       'kiem-chung': 5,
-      'phan-xu': 1,
-      'bien-tap': 3,
+      'phan-xu': -1,
+      'bien-tap': 0,
     };
 
     for (const key of roleKeys) {
@@ -336,19 +354,11 @@ export function OfficeScene3D({
     _camGoalPos.copy(camera.position);
     _camGoalTarget.copy(controls.target);
 
-    cameraGlideRef.current = (roleKey: RoleKey | null) => {
-      if (!roleKey) {
-        _camGoalPos.set(
-          OVERVIEW_CAMERA.pos.x,
-          OVERVIEW_CAMERA.pos.y,
-          OVERVIEW_CAMERA.pos.z
-        );
-        _camGoalTarget.set(
-          OVERVIEW_CAMERA.target.x,
-          OVERVIEW_CAMERA.target.y,
-          OVERVIEW_CAMERA.target.z
-        );
-      } else {
+    cameraGlideRef.current = (
+      roleKey: RoleKey | null,
+      deptKey: DepartmentKey | null
+    ) => {
+      if (roleKey) {
         const layout = WORKSTATION_LAYOUTS[roleKey];
         _camGoalPos.set(
           layout.cameraPos.x,
@@ -360,6 +370,25 @@ export function OfficeScene3D({
           layout.cameraTarget.y,
           layout.cameraTarget.z
         );
+      } else if (deptKey) {
+        const deptCam = DEPARTMENTS[deptKey].camera;
+        _camGoalPos.set(deptCam.pos.x, deptCam.pos.y, deptCam.pos.z);
+        _camGoalTarget.set(
+          deptCam.target.x,
+          deptCam.target.y,
+          deptCam.target.z
+        );
+      } else {
+        _camGoalPos.set(
+          OVERVIEW_CAMERA.pos.x,
+          OVERVIEW_CAMERA.pos.y,
+          OVERVIEW_CAMERA.pos.z
+        );
+        _camGoalTarget.set(
+          OVERVIEW_CAMERA.target.x,
+          OVERVIEW_CAMERA.target.y,
+          OVERVIEW_CAMERA.target.z
+        );
       }
       cameraGliding = true;
     };
@@ -370,15 +399,44 @@ export function OfficeScene3D({
       }
     };
 
+    const zoneTintsLight: Record<DepartmentKey, number> = {
+      writing: 0xe6f1fa,
+      qa: 0xebeefe,
+      production: 0xe4f6ee,
+      executive: 0xfbf1de,
+    };
+    const zoneTintsDark: Record<DepartmentKey, number> = {
+      writing: 0x16273c,
+      qa: 0x1f2242,
+      production: 0x132e28,
+      executive: 0x302418,
+    };
+
     themeSyncRef.current = (dark: boolean) => {
       const nextBg = dark ? darkBg : lightBg;
       scene.background = new THREE.Color(nextBg);
-      scene.fog = new THREE.Fog(nextBg, 15, 34);
+      scene.fog = new THREE.Fog(nextBg, 20, 44);
       hemiLight.color.setHex(dark ? 0x93c5fd : 0xe0f2fe);
       hemiLight.groundColor.setHex(dark ? 0x1e293b : 0x8f7e6a);
-      hemiLight.intensity = dark ? 0.65 : 0.62;
+      hemiLight.intensity = dark ? 0.68 : 0.64;
       keyLight.intensity = dark ? 1.15 : 1.08;
-      shell.wallMat.color.setHex(dark ? 0x161f30 : 0xdde4ee);
+      shell.wallMat.color.setHex(dark ? 0x161f30 : 0xe2e8f0);
+      shell.glassMat.color.setHex(dark ? 0x7dd3fc : 0xcbe7fb);
+      shell.glassMat.opacity = dark ? 0.2 : 0.24;
+
+      for (const deptKey of DEPARTMENT_ORDER) {
+        shell.zoneFloorMats[deptKey].color.setHex(
+          dark ? zoneTintsDark[deptKey] : zoneTintsLight[deptKey]
+        );
+        const oldPlaque = shell.plaqueMats[deptKey].map;
+        shell.plaqueMats[deptKey].map = createDepartmentPlaqueTexture(
+          DEPARTMENTS[deptKey],
+          dark,
+          maxAnisotropy
+        );
+        shell.plaqueMats[deptKey].needsUpdate = true;
+        oldPlaque?.dispose();
+      }
 
       const oldFloorMap = shell.floorMat.map;
       const oldFloorBump = shell.floorMat.bumpMap;
@@ -448,7 +506,7 @@ export function OfficeScene3D({
           ...agentStates[activeRole],
           customTarget: dest,
         };
-        destRing.position.set(dest.x, 0.035, dest.z);
+        destRing.position.set(dest.x, 0.036, dest.z);
         destRingFade = 1;
         const seatName =
           SEATS.find((s) => s.roleKey === activeRole)?.name ?? activeRole;
@@ -466,9 +524,16 @@ export function OfficeScene3D({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (
-        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
-          e.code
-        )
+        [
+          'KeyW',
+          'KeyA',
+          'KeyS',
+          'KeyD',
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+        ].includes(e.code)
       ) {
         keysDown.add(e.code);
         cameraGliding = false;
@@ -550,7 +615,6 @@ export function OfficeScene3D({
     const tick = () => {
       if (disposed) return;
 
-      // Performance optimization: skip WebGL draw when scrolled out of viewport or tab is hidden
       if (!isContainerVisible || document.hidden) {
         lastTime = performance.now();
         frameId = window.setTimeout(tick, 250) as unknown as number;
@@ -563,7 +627,7 @@ export function OfficeScene3D({
       const elapsed = now * 0.001;
 
       if (keysDown.size > 0) {
-        const panSpeed = 5.0 * dt;
+        const panSpeed = 5.5 * dt;
         camera.getWorldDirection(_camForward);
         _camForward.y = 0;
         _camForward.normalize();
@@ -581,12 +645,12 @@ export function OfficeScene3D({
 
         camera.position.add(_panDelta);
         controls.target.add(_panDelta);
-        controls.target.x = THREE.MathUtils.clamp(controls.target.x, -5.5, 5.5);
-        controls.target.z = THREE.MathUtils.clamp(controls.target.z, -4.0, 3.5);
+        controls.target.x = THREE.MathUtils.clamp(controls.target.x, -8.2, 8.2);
+        controls.target.z = THREE.MathUtils.clamp(controls.target.z, -5.2, 5.2);
       }
 
       if (cameraGliding) {
-        const factor = 1 - Math.exp(-5.2 * dt);
+        const factor = 1 - Math.exp(-5.4 * dt);
         camera.position.lerp(_camGoalPos, factor);
         controls.target.lerp(_camGoalTarget, factor);
         if (
@@ -611,50 +675,59 @@ export function OfficeScene3D({
       const currentJobs = jobsRef.current;
       const mode = movementModeRef.current;
       const selected = selectedRoleRef.current;
+      const activeDept = selectedDepartmentRef.current;
       const rect = renderer.domElement.getBoundingClientRect();
 
-      const placedLabels: { x: number; y: number; w: number; h: number }[] =
-        [];
+      // Animate corridor workflow pulse orbs proportionally to active pipeline jobs
+      const hasRunningWork = currentJobs.some(
+        (j) => j.status === 'running' || j.status === 'waiting_user'
+      );
+      const pulseSpeed = hasRunningWork ? 0.085 : 0.025;
+      for (const pulse of shell.flowPulses) {
+        sampleFlowTrack(elapsed * pulseSpeed + pulse.phaseOffset, _flowSample);
+        pulse.mesh.position.set(_flowSample.x, 0.085, _flowSample.z);
+        pulse.mat.opacity = hasRunningWork ? 0.88 : 0.32;
+      }
+
+      const placedLabels: { x: number; y: number; w: number; h: number }[] = [];
 
       for (const key of roleKeys) {
         let st = agentStates[key];
         const rig = agentRigs[key];
         const desk = deskRigs[key];
+        const layout = WORKSTATION_LAYOUTS[key];
 
-        // Presence is the live source of truth for who is working: a seat
-        // with seatStatus "working" sits at the desk of its activeJobId.
         const presence = presencesRef.current.find((p) => p.roleKey === key);
         const presenceJob =
           presence?.seatStatus === 'working' && presence.activeJobId
-            ? (currentJobs.find((j) => j.id === presence.activeJobId) ??
-              null)
+            ? (currentJobs.find((j) => j.id === presence.activeJobId) ?? null)
             : null;
         const runningJob = presenceJob ?? getDeskCurrentJob(currentJobs, key);
         const waitingJob = getDeskWaitingJob(currentJobs, key);
-        // Standby/locked rendering follows the live presence, not the
-        // seat key — no seat is locked by design any more.
         const isStandby = Boolean(presence?.locked);
+        const isHighlighted =
+          selected === key || (!selected && activeDept === layout.department);
 
         if (isStandby) {
           desk.beaconMat.color.setHex(waitingJob ? 0xd97706 : 0x94a3b8);
           desk.beaconMat.emissive.setHex(waitingJob ? 0x92400e : 0x475569);
           rig.statusHaloMat.color.setHex(
-            selected === key ? 0x0284c7 : waitingJob ? 0xd97706 : 0x64748b
+            isHighlighted ? 0x0284c7 : waitingJob ? 0xd97706 : 0x64748b
           );
         } else if (runningJob) {
           desk.beaconMat.color.setHex(0x10b981);
           desk.beaconMat.emissive.setHex(0x059669);
-          rig.statusHaloMat.color.setHex(selected === key ? 0x0284c7 : 0x10b981);
+          rig.statusHaloMat.color.setHex(isHighlighted ? 0x0284c7 : 0x10b981);
         } else if (waitingJob) {
           desk.beaconMat.color.setHex(0xf59e0b);
           desk.beaconMat.emissive.setHex(0xb45309);
-          rig.statusHaloMat.color.setHex(selected === key ? 0x0284c7 : 0xf59e0b);
+          rig.statusHaloMat.color.setHex(isHighlighted ? 0x0284c7 : 0xf59e0b);
         } else {
           desk.beaconMat.color.setHex(0x64748b);
           desk.beaconMat.emissive.setHex(0x334155);
-          rig.statusHaloMat.color.setHex(selected === key ? 0x0284c7 : 0x94a3b8);
+          rig.statusHaloMat.color.setHex(isHighlighted ? 0x0284c7 : 0x94a3b8);
         }
-        rig.statusHaloMat.opacity = selected === key ? 0.85 : 0.36;
+        rig.statusHaloMat.opacity = isHighlighted ? 0.85 : 0.36;
 
         if (
           mode === 'auto' &&
@@ -670,10 +743,8 @@ export function OfficeScene3D({
             waypointIndexes[key] =
               currentWp < 0
                 ? Math.floor((elapsed + key.length) % ROAM_WAYPOINTS.length)
-                : currentWp % 2 === 0
-                  ? -1
-                  : (currentWp + 2) % ROAM_WAYPOINTS.length;
-            st = { ...st, idleTimer: 4.5 + (key.length % 3) * 1.5 };
+                : -1;
+            st = { ...st, idleTimer: 5.5 + (key.length % 3) * 1.5 };
           }
         }
 
@@ -740,7 +811,17 @@ export function OfficeScene3D({
             st.z
           );
           _projVec.project(camera);
-          const inFront = _projVec.z < 1;
+          const inFrustum =
+            _projVec.z < 1 &&
+            _projVec.x >= -1.03 &&
+            _projVec.x <= 1.03 &&
+            _projVec.y >= -1.03 &&
+            _projVec.y <= 1.03;
+          const hiddenByDeptFocus =
+            Boolean(activeDept) &&
+            !selected &&
+            layout.department !== activeDept;
+
           const labelW = labelEl.offsetWidth || 84;
           const labelH = labelEl.offsetHeight || 24;
           const labelHalfWidth = Math.min(
@@ -759,7 +840,7 @@ export function OfficeScene3D({
             Math.min(rect.height - 10, ((-_projVec.y + 1) * 0.5) * rect.height)
           );
 
-          if (inFront) {
+          if (inFrustum && !hiddenByDeptFocus) {
             let guard = 0;
             let collides = true;
             while (collides && guard < 8) {
@@ -779,9 +860,11 @@ export function OfficeScene3D({
             sy = Math.max(labelH + 4, sy);
             placedLabels.push({ x: sx, y: sy, w: labelW, h: labelH });
             labelEl.style.opacity = '1';
+            labelEl.style.pointerEvents = 'auto';
             labelEl.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0) translate(-50%, -100%)`;
           } else {
             labelEl.style.opacity = '0';
+            labelEl.style.pointerEvents = 'none';
           }
         }
       }
@@ -840,7 +923,7 @@ export function OfficeScene3D({
           Không thể khởi tạo khung hình 3D WebGL trên trình duyệt này
         </p>
         <p className="mt-1 max-w-md text-xs text-slate-600 dark:text-slate-400">
-          Toàn bộ thông tin 9 bàn chuyên trách vẫn hiển thị đầy đủ ở danh sách bên cạnh.
+          Toàn bộ thông tin 4 phòng ban và 9 ghế chuyên trách vẫn hiển thị đầy đủ ở danh sách bên cạnh.
         </p>
       </div>
     );
@@ -851,33 +934,31 @@ export function OfficeScene3D({
       data-testid="office-3d-stage"
       data-movement-mode={movementMode}
       data-selected-role={selectedRole ?? 'overview'}
-      className="relative h-[340px] w-full overflow-hidden bg-slate-100 sm:h-[420px] lg:h-[510px] dark:bg-slate-950"
+      data-selected-department={selectedDepartment ?? 'all'}
+      className="relative h-[340px] w-full overflow-hidden bg-slate-100 sm:h-[430px] lg:h-[520px] dark:bg-slate-950"
     >
       <div
         ref={mountRef}
         className="h-full w-full cursor-grab active:cursor-grabbing"
       />
 
-      {/* Floating HUD Toggle for Compact vs Expanded 3D Nameplates */}
+      {/* Solid-surface HUD Toggle for Compact vs Expanded 3D Nameplates (no backdrop-blur over WebGL) */}
       <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
         <button
           type="button"
           data-testid="btn-toggle-3d-labels"
           onClick={() =>
-            setLabelModeOverride((prev) => {
-              if (prev === 'auto') {
-                return isCompactLabels ? 'expanded' : 'compact';
-              }
-              return prev === 'compact' ? 'expanded' : 'compact';
-            })
+            setLabelModeOverride((prev) =>
+              prev === 'compact' ? 'expanded' : 'compact'
+            )
           }
-          className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-slate-300/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-2xs backdrop-blur-xs transition-colors hover:bg-white dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
+          className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-2xs transition-colors hover:bg-white dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200"
         >
           <span>{isCompactLabels ? 'Nhãn: Gọn' : 'Nhãn: Chi tiết'}</span>
         </button>
       </div>
 
-      {/* Projected Semantic DOM Nameplates with V2 Question `?` and Lock indicators */}
+      {/* Projected Semantic DOM Nameplates */}
       <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
         {SEATS.map((seat) => {
           const presence = presences.find((p) => p.roleKey === seat.roleKey);
@@ -929,7 +1010,7 @@ export function OfficeScene3D({
                   ? 'z-30 max-w-[220px] border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-md dark:border-sky-400 dark:bg-sky-600'
                   : isCompactLabels
                     ? 'z-10 max-w-[118px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
-                    : 'z-10 max-w-[180px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
+                    : 'z-10 max-w-[175px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
               }`}
             >
               <span className="flex items-center gap-1">
