@@ -1,0 +1,16 @@
+{
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "Agent Studio",
+  "platformVersion": 31,
+  "runtime": "typescript",
+  "slug": "agent-studio",
+  "targets": [
+    "mobile",
+    "desktop",
+    "widget"
+  ],
+  "widgets": [
+    { "id": "default", "name": "Studio hôm nay", "refreshMinutes": 15 }
+  ]
+}

@@ -1,0 +1,1 @@
+INSERT OR IGNORE INTO presences (role_key, seat_status, locked, lock_reason, location, active_job_id, bubble_text, updated_at) VALUES ('bien-tap', 'idle', 0, NULL, 'desk', NULL, 'Biên tập GPT-6 Luna — gói phát hành (tiêu đề, mô tả, tags) + tóm tắt series, canh trùng lặp giữa các tập', 1795910100000);

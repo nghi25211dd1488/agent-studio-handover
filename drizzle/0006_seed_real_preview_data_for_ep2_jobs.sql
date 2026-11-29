@@ -1,0 +1,3 @@
+UPDATE `jobs` SET `character_count` = 52897, `preview_duration_sec` = 3900, `preview_content` = 'Pompeii còn chìm trong khoảng tối trước bình minh, vào khoảng năm sáu mươi lăm sau Công nguyên. Những phiến đá lát đường giữ hơi lạnh của đêm, và sau các cánh cửa gỗ, thành phố vẫn thở đều trong giấc ngủ.' WHERE `slug` = 'ep2-vi-script' AND `character_count` IS NULL;
+--> statement-breakpoint
+UPDATE `jobs` SET `voice_meta` = 'Dũng Anda · eleven_v4 · nhạc nền ngay từ đầu', `self_checks` = '{"RULE_VI_TTS_MODEL":true,"RULE_VOICE_FIXED":true,"RULE_EP2_BGM":true,"RULE_NO_HYDROGEN_FINAL":true}' WHERE `id` = 9 AND `role_key` = 'san-xuat' AND `parent_job_id` = 1 AND `voice_meta` IS NULL;
