@@ -224,3 +224,43 @@ export const resources = sqliteTable("resources", {
   // seat became Người Phán Xử (phan-xu, Jev) nothing reads it.
   neonQuota: integer("neon_quota"),
 });
+
+// AgentPromptProfile (v7): durable per-agent Prompt Router blueprints,
+// routing strategy, Jev confidence threshold (>= 0.85), max auto-revision
+// loop (<= 1), and retry cap (<= 2). Immutable 4 QA hard rules are always locked.
+export const agentPromptProfiles = sqliteTable("agent_prompt_profiles", {
+  roleKey: text("role_key").primaryKey(),
+  departmentKey: text("department_key", {
+    enum: ["writing", "qa", "production", "executive"],
+  }).notNull(),
+  seatName: text("seat_name").notNull(),
+  agentName: text("agent_name").notNull(),
+  modelRoute: text("model_route").notNull(),
+  version: integer("version").notNull().default(1),
+  systemPrompt: text("system_prompt").notNull(),
+  outputContract: text("output_contract").notNull(),
+  routingStrategy: text("routing_strategy", {
+    enum: [
+      "least_loaded_parallel",
+      "fixed_handoff",
+      "qa_gate_branch",
+      "jev_confidence_gate",
+    ],
+  })
+    .notNull()
+    .default("fixed_handoff"),
+  primaryNextRoleKey: text("primary_next_role_key").notNull(),
+  fallbackRoleKey: text("fallback_role_key").notNull(),
+  jevConfidenceThreshold: real("jev_confidence_threshold")
+    .notNull()
+    .default(0.85),
+  maxAutoRevisions: integer("max_auto_revisions").notNull().default(1),
+  maxRetries: integer("max_retries").notNull().default(2),
+  temperatureHint: real("temperature_hint").notNull().default(0.3),
+  strictQaLocked: integer("strict_qa_locked", { mode: "boolean" })
+    .notNull()
+    .default(true),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

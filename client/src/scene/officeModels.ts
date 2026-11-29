@@ -44,6 +44,9 @@ export interface OfficeShellRig {
   glassMat: THREE.MeshStandardMaterial;
   zoneFloorMats: Record<DepartmentKey, THREE.MeshStandardMaterial>;
   plaqueMats: Record<DepartmentKey, THREE.MeshStandardMaterial>;
+  doorSignMats: Record<DepartmentKey, THREE.MeshStandardMaterial>;
+  doorJambMats: Record<DepartmentKey, THREE.MeshStandardMaterial>;
+  doorSignProxies: THREE.Object3D[];
   floorMesh: THREE.Mesh;
   flowPulses: FlowPulseRig[];
 }
@@ -195,6 +198,106 @@ export function createDepartmentPlaqueTexture(
   ctx.fillStyle = dept.accentCss;
   ctx.font = '600 22px "Be Vietnam Pro", system-ui, sans-serif';
   ctx.fillText(dept.plaqueSubtitle, 44, 108);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * High-contrast architectural overhead doorway sign placed outside each room's entrance.
+ * Features a color-coded room badge (P.01–P.04), bold Vietnamese room title, and lane subtitle.
+ */
+export function createDoorOverheadSignTexture(
+  dept: DepartmentRoomSpec,
+  isDark: boolean,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 224;
+  const ctx = canvas.getContext('2d')!;
+
+  // High-contrast architectural navy lightbox face (prevents directional light washout)
+  ctx.fillStyle = isDark ? '#090f1d' : '#0f172a';
+  ctx.fillRect(0, 0, 1024, 224);
+
+  // Colored Room Code Badge on the left (e.g. P.01)
+  ctx.fillStyle = dept.accentCss;
+  ctx.fillRect(0, 0, 226, 224);
+
+  // Crisp top & bottom accent rails across the title half
+  ctx.fillStyle = dept.accentCss;
+  ctx.fillRect(226, 0, 798, 12);
+
+  // Outer frame border
+  ctx.strokeStyle = isDark ? '#475569' : '#334155';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 1018, 218);
+
+  // Room Code Text (P.01 .. P.04)
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 68px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(dept.roomCode, 113, 114);
+
+  // Main Exterior Door Title (pure crisp white on deep navy)
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 60px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(dept.doorTitle, 260, 88);
+
+  // Subtitle (Seats / Lanes / Specs)
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 32px "Be Vietnam Pro", system-ui, sans-serif';
+  ctx.fillText(dept.doorSubtitle, 260, 158);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Compact architectural exterior door-jamb room plate mounted next to each doorway at eye height.
+ */
+export function createDoorJambPlateTexture(
+  dept: DepartmentRoomSpec,
+  isDark: boolean,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 320;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isDark ? '#090f1d' : '#0f172a';
+  ctx.fillRect(0, 0, 512, 320);
+
+  // Top color header bar
+  ctx.fillStyle = dept.accentCss;
+  ctx.fillRect(0, 0, 512, 96);
+
+  ctx.strokeStyle = isDark ? '#475569' : '#334155';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 504, 312);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 54px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(dept.roomCode, 256, 50);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 42px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(dept.shortName.toUpperCase(), 256, 178);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 26px "Be Vietnam Pro", system-ui, sans-serif';
+  ctx.fillText(`${dept.members.length} GHẾ CHUYÊN TRÁCH`, 256, 250);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1201,12 +1304,12 @@ export function buildOfficeShell(
       plaque.position.set(cx, 2.68, -6.02);
       group.add(plaque);
     } else {
-      // Mounted atop the Executive Suite glass divider (never obstructs front view!)
+      // Positioned cleanly to the right of the Executive doorway so it never crowds the P.04 doorway sign
       const execPlaque = new THREE.Mesh(
-        new THREE.BoxGeometry(2.65, 0.48, 0.05),
+        new THREE.BoxGeometry(2.2, 0.44, 0.05),
         plaqueMat
       );
-      execPlaque.position.set(7.15, 2.15, 1.4);
+      execPlaque.position.set(7.55, 2.12, 1.4);
       group.add(execPlaque);
     }
   }
@@ -1365,6 +1468,149 @@ export function buildOfficeShell(
     glassMat,
     DEPARTMENTS.executive.accentHex
   );
+
+  // 4b. Exterior Architectural Doorway Room Nameplate Signs (Overhead Lintel + Side Jamb Plate)
+  const doorSignMats = {} as Record<DepartmentKey, THREE.MeshStandardMaterial>;
+  const doorJambMats = {} as Record<DepartmentKey, THREE.MeshStandardMaterial>;
+  const doorSignProxies: THREE.Object3D[] = [];
+  const signHousingMat = new THREE.MeshStandardMaterial({
+    color: isDark ? 0x1e293b : 0x334155,
+    roughness: 0.28,
+    metalness: 0.78,
+  });
+
+  for (const deptKey of DEPARTMENT_ORDER) {
+    const dept = DEPARTMENTS[deptKey];
+    const anchor = dept.doorSign;
+
+    // 1) Overhead Exterior Doorway Lintel Sign (composite 5-part assembly mounted on transom beam)
+    const overheadGroup = new THREE.Group();
+    overheadGroup.position.set(
+      anchor.overheadX,
+      anchor.overheadY,
+      anchor.overheadZ
+    );
+
+    const signW = anchor.overheadWidth;
+    const signH = 0.48;
+    const signD = 0.08;
+
+    // Dual brushed-aluminum mounting stanchions anchored into the doorway header beam
+    const stanchionGeo = new THREE.BoxGeometry(0.055, 0.24, 0.06);
+    for (const sx of [-signW * 0.34, signW * 0.34]) {
+      const stanchion = new THREE.Mesh(stanchionGeo, signHousingMat);
+      stanchion.position.set(sx, -signH * 0.5 - 0.05, -0.02);
+      overheadGroup.add(stanchion);
+    }
+
+    // Tilted metallic sign housing bezel (angled slightly upward toward elevated camera for razor-sharp readability)
+    const bezelGroup = new THREE.Group();
+    bezelGroup.rotation.x = anchor.doubleSided ? 0 : -0.18;
+
+    const bezelBody = new THREE.Mesh(
+      new THREE.BoxGeometry(signW + 0.08, signH + 0.06, signD),
+      signHousingMat
+    );
+    bezelBody.castShadow = !isSoftwareGl;
+    bezelGroup.add(bezelBody);
+
+    // Subtle emissive accent light strip along the top edge of the doorway sign
+    const accentTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(signW + 0.06, 0.032, signD + 0.015),
+      new THREE.MeshStandardMaterial({
+        color: dept.accentHex,
+        emissive: new THREE.Color(dept.accentHex),
+        emissiveIntensity: 0.55,
+        roughness: 0.25,
+        metalness: 0.2,
+      })
+    );
+    accentTrim.position.y = signH * 0.5 + 0.03;
+    bezelGroup.add(accentTrim);
+
+    // Crisp corridor-facing acrylic nameplate
+    const doorSignTex = createDoorOverheadSignTexture(
+      dept,
+      isDark,
+      maxAnisotropy
+    );
+    const doorSignMat = new THREE.MeshStandardMaterial({
+      map: doorSignTex,
+      emissiveMap: doorSignTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.24,
+      color: 0xffffff,
+      roughness: 0.62,
+      metalness: 0.02,
+    });
+    doorSignMats[deptKey] = doorSignMat;
+
+    const frontFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(signW, signH),
+      doorSignMat
+    );
+    frontFace.position.z = signD * 0.5 + 0.005;
+    bezelGroup.add(frontFace);
+
+    if (anchor.doubleSided) {
+      const backFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(signW, signH),
+        doorSignMat
+      );
+      backFace.rotation.y = Math.PI;
+      backFace.position.z = -(signD * 0.5 + 0.005);
+      bezelGroup.add(backFace);
+    }
+
+    // Invisible click hitbox so clicking any room's exterior doorway sign zooms into that room
+    const hitProxy = new THREE.Mesh(
+      new THREE.BoxGeometry(signW + 0.2, signH + 0.22, 0.24),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.userData.departmentKey = deptKey;
+    bezelGroup.add(hitProxy);
+    doorSignProxies.push(hitProxy);
+
+    overheadGroup.add(bezelGroup);
+    group.add(overheadGroup);
+
+    // 2) Exterior Side-Jamb Door Plate mounted directly on the glass partition beside the doorway
+    const jambGroup = new THREE.Group();
+    jambGroup.position.set(anchor.jambX, anchor.jambY, anchor.jambZ);
+    jambGroup.rotation.y = anchor.jambRotationY;
+
+    const jambFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.44, 0.045),
+      signHousingMat
+    );
+    jambGroup.add(jambFrame);
+
+    const jambTex = createDoorJambPlateTexture(dept, isDark, maxAnisotropy);
+    const jambMat = new THREE.MeshStandardMaterial({
+      map: jambTex,
+      emissiveMap: jambTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.2,
+      color: 0xffffff,
+      roughness: 0.6,
+      metalness: 0.02,
+    });
+    doorJambMats[deptKey] = jambMat;
+
+    const jambFace = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.38), jambMat);
+    jambFace.position.z = 0.026;
+    jambGroup.add(jambFace);
+
+    const jambHitProxy = new THREE.Mesh(
+      new THREE.BoxGeometry(0.74, 0.5, 0.16),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    jambHitProxy.userData.departmentKey = deptKey;
+    jambGroup.add(jambHitProxy);
+    doorSignProxies.push(jambHitProxy);
+
+    group.add(jambGroup);
+  }
 
   // 5. Embedded Floor Pipeline Flow Tracks along the Central Corridor (y = 0.016)
   const trackMat = new THREE.MeshStandardMaterial({
@@ -1539,6 +1785,9 @@ export function buildOfficeShell(
     glassMat,
     zoneFloorMats,
     plaqueMats,
+    doorSignMats,
+    doorJambMats,
+    doorSignProxies,
     floorMesh,
     flowPulses,
   };

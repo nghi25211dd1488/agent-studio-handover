@@ -583,3 +583,336 @@ export async function setJobPolicyViolationsForPreview(params: {
   }
   return refresh();
 }
+
+// ── v6 Backend Precision QA, High-Speed Render Optimization & Atomic Cycle API ──
+
+export type RenderSpeedProfile = 'standard' | 'turbo_parallel' | 'precision_max';
+
+export interface BackendPrecisionCheckItem {
+  code: string;
+  label: string;
+  passed: boolean;
+  severity: 'hard' | 'content' | 'perf';
+  detail: string;
+}
+
+export interface BackendJobPrecisionAudit {
+  jobId: number;
+  episodeNumber: number | null;
+  title: string;
+  roleKey: string;
+  status: string;
+  score: number;
+  verdict: 'PASS' | 'REVISE' | 'BLOCK';
+  hardViolations: string[];
+  checks: BackendPrecisionCheckItem[];
+  renderPlan: {
+    profile: RenderSpeedProfile;
+    ttsConcurrency: number;
+    ffmpegPreset: string;
+    visualLoopStreamCopy: boolean;
+    ambientBgmCached: boolean;
+    baselineRenderMin: number;
+    estimatedRenderMin: number;
+    speedupFactor: number;
+  };
+}
+
+export interface BackendServerLogEntry {
+  id: string;
+  timestamp: string;
+  actionKind: string;
+  badge: string;
+  jobId: number | null;
+  roleKey: string | null;
+  auditScore: number | null;
+  durationMs: number;
+  summary: string;
+}
+
+export interface LaneCircuitHealth {
+  roleKey: RoleKey;
+  departmentKey: 'writing' | 'qa' | 'production' | 'executive';
+  label: string;
+  status: 'healthy' | 'recovering' | 'circuit_open';
+  consecutiveFailures: number;
+  retriesUsed: number;
+  maxRetries: number;
+  recoveriesSucceeded: number;
+  autoRevisionsTriggered: number;
+  lastError: string | null;
+  lastUpdatedAt: string;
+}
+
+export interface MultiThreadHealthSummary {
+  maxConcurrentWave: number;
+  activePrimaryLanes: number;
+  primaryLaneCapacity: number;
+  healthyLaneCount: number;
+  recoveringLaneCount: number;
+  circuitOpenCount: number;
+  totalAutoRevisions: number;
+  totalRecoveries: number;
+  averageJevConfidence: number;
+  jevThreshold: number;
+  lanes: LaneCircuitHealth[];
+}
+
+export interface BackendEngineMetrics {
+  renderProfile: RenderSpeedProfile;
+  contentAccuracyPercent: number;
+  qaGatePassRate: number;
+  auditedJobCount: number;
+  passedJobCount: number;
+  blockedJobCount: number;
+  duplicateCollisions: number;
+  activeParallelLanes: {
+    writing: number;
+    writingCapacity: number;
+    review: number;
+    reviewCapacity: number;
+    production: number;
+    productionCapacity: number;
+    qa: number;
+    qaCapacity: number;
+  };
+  renderSpeed: {
+    speedupFactor: number;
+    baselineMinPerEp: number;
+    optimizedMinPerEp: number;
+    minutesSavedPer100Pack: number;
+    ttsWorkersPerLane: number;
+    ffmpegPipeline: string;
+    cacheHitStrategy: string;
+  };
+  mutexExecutions: number;
+  mutexContentionWaits: number;
+  lastCycleDurationMs: number;
+  multiThreadHealth?: MultiThreadHealthSummary;
+  recentLogs: BackendServerLogEntry[];
+  jobAudits: BackendJobPrecisionAudit[];
+}
+
+export async function getBackendEngineMetrics(params?: {
+  renderProfile?: RenderSpeedProfile;
+}): Promise<BackendEngineMetrics> {
+  const res = await api.getBackendEngineMetrics({
+    renderProfile: params?.renderProfile,
+  });
+  return res.metrics as BackendEngineMetrics;
+}
+
+export async function runPrecisionAudit(params?: {
+  jobId?: string | null;
+  renderProfile?: RenderSpeedProfile;
+  enforceGate?: boolean;
+}): Promise<{
+  checkedAt: string;
+  metrics: BackendEngineMetrics;
+  enforcedBlockedJobIds: number[];
+}> {
+  const res = await api.runPrecisionAudit({
+    jobId: params?.jobId ? Number(params.jobId) : null,
+    renderProfile: params?.renderProfile ?? 'turbo_parallel',
+    enforceGate: params?.enforceGate ?? false,
+  });
+  return {
+    checkedAt: res.checkedAt,
+    metrics: res.metrics as BackendEngineMetrics,
+    enforcedBlockedJobIds: res.enforcedBlockedJobIds,
+  };
+}
+
+export async function runAutomationCycle(params: {
+  maxActions: number;
+  renderProfile: RenderSpeedProfile;
+  policy: {
+    autoBalanceLanes: boolean;
+    autoSubmitCompleted: boolean;
+    jevAutoApproveSafe: boolean;
+    autoRegisterCompletedVideo: boolean;
+    autoPromoteDispatches: boolean;
+  };
+}): Promise<{
+  durationMs: number;
+  renderProfile: RenderSpeedProfile;
+  executedActions: Array<{
+    kind: string;
+    badge: string;
+    jobId: number | null;
+    roleKey: string | null;
+    auditScore: number | null;
+    summary: string;
+  }>;
+  skippedBlocked: Array<{ jobId: number; reason: string }>;
+  metrics: BackendEngineMetrics;
+  studio: StudioData;
+}> {
+  const res = await api.runAutomationCycle({
+    maxActions: params.maxActions,
+    renderProfile: params.renderProfile,
+    policy: params.policy,
+  });
+  return {
+    durationMs: res.durationMs,
+    renderProfile: res.renderProfile,
+    executedActions: res.executedActions,
+    skippedBlocked: res.skippedBlocked,
+    metrics: res.metrics as BackendEngineMetrics,
+    studio: mapStudio(res.studio),
+  };
+}
+
+// ── v7 Prompt Router, Department Guardrails & Live Routing Simulator API ──
+
+export type RoutingStrategy =
+  | 'least_loaded_parallel'
+  | 'fixed_handoff'
+  | 'qa_gate_branch'
+  | 'jev_confidence_gate';
+
+export type RoutingDecision =
+  | 'PROCEED_AUTO'
+  | 'AUTO_REVISE_ROUND_1'
+  | 'BLOCK_ESCALATE';
+
+export type SimulationFaultPreset =
+  | 'none'
+  | 'wrong_voice'
+  | 'content_drift'
+  | 'short_script'
+  | 'missing_bgm';
+
+export interface ImmutableGuardrail {
+  code: PolicyRuleCode;
+  title: string;
+  directive: string;
+}
+
+export interface DepartmentPromptCharter {
+  departmentKey: 'writing' | 'qa' | 'production' | 'executive';
+  roomCode: string;
+  name: string;
+  mission: string;
+  departmentGuardrails: string[];
+  parallelCapacity: number;
+  memberRoleKeys: RoleKey[];
+}
+
+export interface AgentPromptProfile {
+  roleKey: RoleKey;
+  departmentKey: 'writing' | 'qa' | 'production' | 'executive';
+  seatName: string;
+  agentName: string;
+  modelRoute: string;
+  version: number;
+  systemPrompt: string;
+  outputContract: string;
+  routingStrategy: RoutingStrategy;
+  primaryNextRoleKey: RoleKey;
+  fallbackRoleKey: RoleKey;
+  jevConfidenceThreshold: number;
+  maxAutoRevisions: number;
+  maxRetries: number;
+  temperatureHint: number;
+  strictQaLocked: boolean;
+  updatedAt: string;
+}
+
+export interface PromptRouterConfigResponse {
+  departments: DepartmentPromptCharter[];
+  guardrails: ImmutableGuardrail[];
+  profiles: AgentPromptProfile[];
+  multiThreadHealth: MultiThreadHealthSummary;
+}
+
+export interface PromptRouteSimulationResult {
+  resolvedDepartmentKey: 'writing' | 'qa' | 'production' | 'executive';
+  resolvedDepartmentName: string;
+  assignedRoleKey: RoleKey;
+  assignedSeatName: string;
+  assignedModelRoute: string;
+  nextRoleKey: RoleKey;
+  fallbackRoleKey: RoleKey;
+  routingReason: string;
+  compiledPrompt: string;
+  promptProfileVersion: number;
+  audit: BackendJobPrecisionAudit;
+  jevConfidence: number;
+  jevThreshold: number;
+  decision: RoutingDecision;
+  decisionSummary: string;
+  revisionDirective: string | null;
+  estimatedRenderMin: number;
+  speedupFactor: number;
+}
+
+export async function getPromptRouterConfig(): Promise<PromptRouterConfigResponse> {
+  const res = await api.getPromptRouterConfig({});
+  return {
+    departments: res.departments as DepartmentPromptCharter[],
+    guardrails: res.guardrails as ImmutableGuardrail[],
+    profiles: res.profiles as AgentPromptProfile[],
+    multiThreadHealth: res.multiThreadHealth as MultiThreadHealthSummary,
+  };
+}
+
+export async function updateAgentPromptProfile(params: {
+  roleKey: RoleKey;
+  systemPrompt: string;
+  outputContract: string;
+  routingStrategy: RoutingStrategy;
+  primaryNextRoleKey: RoleKey;
+  fallbackRoleKey: RoleKey;
+  jevConfidenceThreshold: number;
+  maxAutoRevisions: number;
+  maxRetries: number;
+  temperatureHint: number;
+}): Promise<{ profile: AgentPromptProfile; profiles: AgentPromptProfile[] }> {
+  const res = await api.updateAgentPromptProfile(params);
+  return {
+    profile: res.profile as AgentPromptProfile,
+    profiles: res.profiles as AgentPromptProfile[],
+  };
+}
+
+export async function resetPromptRouterDefaults(params?: {
+  roleKey?: RoleKey;
+}): Promise<{ profiles: AgentPromptProfile[]; resetCount: number }> {
+  const res = await api.resetPromptRouterDefaults({
+    roleKey: params?.roleKey,
+  });
+  return {
+    profiles: res.profiles as AgentPromptProfile[],
+    resetCount: res.resetCount,
+  };
+}
+
+export async function simulatePromptRoute(params: {
+  jobId?: string | null;
+  title: string;
+  detail: string;
+  episodeNumber?: number | null;
+  language: 'en' | 'vi';
+  sourceRoleKey?: RoleKey | null;
+  characterCount?: number | null;
+  voiceMeta?: string | null;
+  revisionCount: number;
+  faultPreset: SimulationFaultPreset;
+  renderProfile: RenderSpeedProfile;
+}): Promise<PromptRouteSimulationResult> {
+  const res = await api.simulatePromptRoute({
+    jobId: params.jobId ? Number(params.jobId) : null,
+    title: params.title,
+    detail: params.detail,
+    episodeNumber: params.episodeNumber ?? null,
+    language: params.language,
+    sourceRoleKey: params.sourceRoleKey ?? null,
+    characterCount: params.characterCount ?? null,
+    voiceMeta: params.voiceMeta ?? null,
+    revisionCount: params.revisionCount,
+    faultPreset: params.faultPreset,
+    renderProfile: params.renderProfile,
+  });
+  return res.simulation as PromptRouteSimulationResult;
+}

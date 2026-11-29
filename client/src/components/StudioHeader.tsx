@@ -4,6 +4,7 @@ import {
   Building2,
   Film,
   Gavel,
+  GitBranch,
   Layers,
   MessageSquare,
   Moon,
@@ -13,7 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 
-export type StudioViewTab = 'boss' | 'videos' | 'dispatch' | 'office';
+export type StudioViewTab = 'boss' | 'router' | 'videos' | 'dispatch' | 'office';
 
 interface StudioHeaderProps {
   activeTab: StudioViewTab;
@@ -71,6 +72,12 @@ export function StudioHeader({
       badgeTone: 'amber',
     },
     {
+      id: 'router',
+      label: 'Prompt Router',
+      mobileLabel: 'Router',
+      icon: GitBranch,
+    },
+    {
       id: 'videos',
       label: 'Kho Video',
       mobileLabel: 'Video',
@@ -100,18 +107,18 @@ export function StudioHeader({
         {/* Top Row: Brand + Desktop Navigation Tabs + Right Utility Actions */}
         <div className="flex items-center justify-between gap-2">
           {/* Brand Logo + Pack 100 Progress Pill */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E3A5F] text-white shadow-2xs dark:bg-sky-600">
               <Building2 className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-slate-50">
+              <span className="text-sm font-bold tracking-tight whitespace-nowrap text-slate-900 sm:text-base dark:text-slate-50">
                 Agent Studio
               </span>
               <span
                 data-testid="header-pack-progress"
                 title="Tiến độ kho video thành phẩm trên tổng Pack 100 tập"
-                className="hidden items-center gap-1 rounded-md border border-sky-200 bg-sky-50/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-900 lg:inline-flex dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
+                className="hidden items-center gap-1 rounded-md border border-sky-200 bg-sky-50/90 px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap text-sky-900 xl:inline-flex dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
               >
                 <span>Pack {completedVideoCount}/100</span>
               </span>
@@ -135,7 +142,7 @@ export function StudioHeader({
                   aria-selected={isSelected}
                   data-testid={`nav-tab-${tab.id}`}
                   onClick={() => onChangeTab(tab.id)}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-all ${
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap transition-all ${
                     isSelected
                       ? 'bg-white text-[#1E3A5F] shadow-2xs dark:bg-slate-800 dark:text-sky-400'
                       : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
@@ -162,17 +169,17 @@ export function StudioHeader({
           </nav>
 
           {/* Compact Utility Actions */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* Command Palette Trigger */}
             <button
               type="button"
               onClick={onOpenCommandPalette}
               data-testid="btn-open-command-palette"
               aria-label="Mở bảng lệnh nhanh (Ctrl+K)"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 text-xs font-medium whitespace-nowrap text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              <Search className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-              <span className="hidden xl:inline">Tìm nhanh...</span>
+              <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              <span className="hidden 2xl:inline">Tìm nhanh...</span>
               <kbd className="hidden rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] text-slate-500 sm:inline dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
                 ⌘K
               </kbd>
@@ -185,9 +192,9 @@ export function StudioHeader({
                 onClick={onJumpToMessages}
                 data-testid="btn-jump-open-messages"
                 title={`${openMessageCount} tin nhắn của Chủ Studio đang chờ phản hồi`}
-                className="hidden h-8 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-900 transition-colors hover:bg-sky-100 lg:inline-flex dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+                className="hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold whitespace-nowrap text-sky-900 transition-colors hover:bg-sky-100 lg:inline-flex dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
               >
-                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="font-mono">{openMessageCount}</span>
               </button>
             )}
@@ -197,9 +204,9 @@ export function StudioHeader({
               type="button"
               onClick={onOpenBriefDrawer}
               data-testid="btn-open-brief-drawer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-2.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-2.5 text-xs font-semibold whitespace-nowrap text-white shadow-2xs transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Giao việc</span>
               {pendingDispatchCount > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 font-mono text-[10px] font-bold">
@@ -214,10 +221,10 @@ export function StudioHeader({
               onClick={onOpenResourceDrawer}
               data-testid="btn-open-resource-drawer"
               aria-label="Mở ngăn Nguồn AI"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 shrink-0 rounded-full ${
                   expiringResourceCount > 0 ? 'bg-amber-500' : 'bg-emerald-500'
                 }`}
               />
@@ -259,11 +266,11 @@ export function StudioHeader({
           </div>
         </div>
 
-        {/* Mobile Segmented 4-Column Tab Bar (< md): Zero horizontal scroll on phones */}
+        {/* Mobile Segmented 5-Column Tab Bar (< md): Zero horizontal scroll on phones */}
         <nav
           role="tablist"
           aria-label="Điều hướng không gian làm việc trên di động"
-          className="grid grid-cols-4 gap-1 rounded-lg border border-slate-200/80 bg-slate-100/80 p-1 md:hidden dark:border-slate-800 dark:bg-slate-900/80"
+          className="grid grid-cols-5 gap-1 rounded-lg border border-slate-200/80 bg-slate-100/80 p-1 md:hidden dark:border-slate-800 dark:bg-slate-900/80"
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;

@@ -13,18 +13,37 @@ export interface CameraPreset {
 
 export type DepartmentKey = 'writing' | 'qa' | 'production' | 'executive';
 
+export interface DoorSignAnchor {
+  /** Overhead lintel sign center in world XZ & Y */
+  overheadX: number;
+  overheadY: number;
+  overheadZ: number;
+  overheadWidth: number;
+  /** True when the corridor-facing side points toward +Z (North rooms); false for South Executive Suite (double-sided) */
+  doubleSided: boolean;
+  /** Exterior jamb plate beside the doorway on the corridor-facing partition */
+  jambX: number;
+  jambY: number;
+  jambZ: number;
+  jambRotationY: number;
+}
+
 export interface DepartmentRoomSpec {
   key: DepartmentKey;
+  roomCode: string;
   name: string;
   shortName: string;
   subtitle: string;
   plaqueTitle: string;
   plaqueSubtitle: string;
+  doorTitle: string;
+  doorSubtitle: string;
   accentHex: number;
   accentCss: string;
   badgeClasses: string;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   doorwayCenter: Vec2XZ;
+  doorSign: DoorSignAnchor;
   camera: CameraPreset;
   members: RoleKey[];
 }
@@ -90,17 +109,31 @@ export const DEPARTMENT_ORDER: readonly DepartmentKey[] = [
 export const DEPARTMENTS: Record<DepartmentKey, DepartmentRoomSpec> = {
   writing: {
     key: 'writing',
+    roomCode: 'P.01',
     name: 'Phòng Kịch bản & Biên tập',
     shortName: 'Kịch bản',
     subtitle: '2 làn viết kịch bản Sol song song + gói phát hành Luna',
     plaqueTitle: 'PHÒNG KỊCH BẢN & BIÊN TẬP',
     plaqueSubtitle: 'SOL 1 · SOL 2 · LUNA',
+    doorTitle: 'PHÒNG KỊCH BẢN',
+    doorSubtitle: '2 LÀN SOL · LUNA',
     accentHex: 0x0284c7,
     accentCss: '#0284c7',
     badgeClasses:
       'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300',
     bounds: { minX: -9.0, maxX: -2.5, minZ: -6.0, maxZ: -0.3 },
     doorwayCenter: { x: -4.1, z: -0.3 },
+    doorSign: {
+      overheadX: -4.1,
+      overheadY: 2.66,
+      overheadZ: -0.22,
+      overheadWidth: 2.1,
+      doubleSided: false,
+      jambX: -5.36,
+      jambY: 1.5,
+      jambZ: -0.24,
+      jambRotationY: 0,
+    },
     camera: {
       pos: { x: -4.8, y: 6.2, z: 4.9 },
       target: { x: -5.8, y: 0.9, z: -3.2 },
@@ -109,17 +142,31 @@ export const DEPARTMENTS: Record<DepartmentKey, DepartmentRoomSpec> = {
   },
   qa: {
     key: 'qa',
+    roomCode: 'P.02',
     name: 'Phòng Kiểm duyệt & QA',
     shortName: 'Kiểm duyệt & QA',
     subtitle: 'Soát sử liệu DeepSeek & cổng 4 luật cứng Muse QA',
     plaqueTitle: 'PHÒNG KIỂM DUYỆT & QA',
     plaqueSubtitle: 'DEEPSEEK · MUSE QA',
+    doorTitle: 'PHÒNG KIỂM DUYỆT',
+    doorSubtitle: 'DEEPSEEK · QA 4 LUẬT',
     accentHex: 0x4f46e5,
     accentCss: '#4f46e5',
     badgeClasses:
       'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300',
     bounds: { minX: -2.5, maxX: 2.5, minZ: -6.0, maxZ: -0.3 },
     doorwayCenter: { x: 0.0, z: -0.3 },
+    doorSign: {
+      overheadX: 0.0,
+      overheadY: 2.66,
+      overheadZ: -0.22,
+      overheadWidth: 2.15,
+      doubleSided: false,
+      jambX: -1.32,
+      jambY: 1.5,
+      jambZ: -0.24,
+      jambRotationY: 0,
+    },
     camera: {
       pos: { x: 0.2, y: 5.5, z: 4.1 },
       target: { x: 0.0, y: 1.0, z: -3.6 },
@@ -128,17 +175,31 @@ export const DEPARTMENTS: Record<DepartmentKey, DepartmentRoomSpec> = {
   },
   production: {
     key: 'production',
+    roomCode: 'P.03',
     name: 'Xưởng Sản xuất · 3 Làn',
     shortName: 'Sản xuất (3 làn)',
     subtitle: 'Phòng thu âm eleven_v4 & 3 làn dựng Docker XL song song',
     plaqueTitle: 'XƯỞNG SẢN XUẤT · 3 LÀN',
     plaqueSubtitle: 'DOCKER XL · ELEVEN_V4',
+    doorTitle: 'XƯỞNG SẢN XUẤT',
+    doorSubtitle: '3 LÀN DOCKER XL',
     accentHex: 0x059669,
     accentCss: '#059669',
     badgeClasses:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300',
     bounds: { minX: 2.5, maxX: 9.0, minZ: -6.0, maxZ: -0.3 },
     doorwayCenter: { x: 4.15, z: -0.3 },
+    doorSign: {
+      overheadX: 4.15,
+      overheadY: 2.66,
+      overheadZ: -0.22,
+      overheadWidth: 2.15,
+      doubleSided: false,
+      jambX: 5.45,
+      jambY: 1.5,
+      jambZ: -0.24,
+      jambRotationY: 0,
+    },
     camera: {
       pos: { x: 5.1, y: 6.2, z: 4.9 },
       target: { x: 5.8, y: 0.9, z: -3.2 },
@@ -147,17 +208,31 @@ export const DEPARTMENTS: Record<DepartmentKey, DepartmentRoomSpec> = {
   },
   executive: {
     key: 'executive',
+    roomCode: 'P.04',
     name: 'Phòng Phán Xử & Điều hành',
     shortName: 'Phán Xử · Jev',
     subtitle: 'Người Phán Xử Jev rà soát & chốt quyết định ngoại lệ',
     plaqueTitle: 'PHÒNG PHÁN XỬ · JEV',
     plaqueSubtitle: 'ĐIỀU HÀNH & PHÊ DUYỆT',
+    doorTitle: 'PHÒNG PHÁN XỬ',
+    doorSubtitle: 'JEV · ĐIỀU HÀNH',
     accentHex: 0xb45309,
     accentCss: '#b45309',
     badgeClasses:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300',
     bounds: { minX: 3.2, maxX: 9.0, minZ: 1.4, maxZ: 5.6 },
     doorwayCenter: { x: 4.45, z: 1.4 },
+    doorSign: {
+      overheadX: 4.45,
+      overheadY: 2.12,
+      overheadZ: 1.4,
+      overheadWidth: 2.05,
+      doubleSided: true,
+      jambX: 3.14,
+      jambY: 1.38,
+      jambZ: 2.15,
+      jambRotationY: -Math.PI / 2,
+    },
     camera: {
       pos: { x: 2.2, y: 5.2, z: 8.6 },
       target: { x: 6.1, y: 0.9, z: 3.3 },

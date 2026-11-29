@@ -32,6 +32,8 @@ import {
   buildWorkstation,
   createContactShadowTexture,
   createDepartmentPlaqueTexture,
+  createDoorJambPlateTexture,
+  createDoorOverheadSignTexture,
   createFloorWoodTexture,
   createWallSignTexture,
   type AgentRig,
@@ -47,6 +49,7 @@ interface OfficeScene3DProps {
   selectedDepartment?: DepartmentKey | null;
   movementMode: OfficeMovementMode;
   onSelectRole: (roleKey: RoleKey | null) => void;
+  onSelectDepartment?: (deptKey: DepartmentKey | null) => void;
   onHintChange?: (hint: string) => void;
 }
 
@@ -100,6 +103,7 @@ export function OfficeScene3D({
   selectedDepartment = null,
   movementMode,
   onSelectRole,
+  onSelectDepartment,
   onHintChange,
 }: OfficeScene3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -144,6 +148,9 @@ export function OfficeScene3D({
 
   const onSelectRoleRef = useRef(onSelectRole);
   onSelectRoleRef.current = onSelectRole;
+
+  const onSelectDepartmentRef = useRef(onSelectDepartment);
+  onSelectDepartmentRef.current = onSelectDepartment;
 
   const onHintChangeRef = useRef(onHintChange);
   onHintChangeRef.current = onHintChange;
@@ -310,7 +317,7 @@ export function OfficeScene3D({
     ];
     const deskRigs = {} as Record<RoleKey, DeskRig>;
     const agentRigs = {} as Record<RoleKey, AgentRig>;
-    const clickableProxies: THREE.Object3D[] = [];
+    const clickableProxies: THREE.Object3D[] = [...shell.doorSignProxies];
 
     for (const key of roleKeys) {
       const layout = WORKSTATION_LAYOUTS[key];
@@ -436,6 +443,28 @@ export function OfficeScene3D({
         );
         shell.plaqueMats[deptKey].needsUpdate = true;
         oldPlaque?.dispose();
+
+        const oldDoorSign = shell.doorSignMats[deptKey].map;
+        const nextDoorSign = createDoorOverheadSignTexture(
+          DEPARTMENTS[deptKey],
+          dark,
+          maxAnisotropy
+        );
+        shell.doorSignMats[deptKey].map = nextDoorSign;
+        shell.doorSignMats[deptKey].emissiveMap = nextDoorSign;
+        shell.doorSignMats[deptKey].needsUpdate = true;
+        oldDoorSign?.dispose();
+
+        const oldJamb = shell.doorJambMats[deptKey].map;
+        const nextJamb = createDoorJambPlateTexture(
+          DEPARTMENTS[deptKey],
+          dark,
+          maxAnisotropy
+        );
+        shell.doorJambMats[deptKey].map = nextJamb;
+        shell.doorJambMats[deptKey].emissiveMap = nextJamb;
+        shell.doorJambMats[deptKey].needsUpdate = true;
+        oldJamb?.dispose();
       }
 
       const oldFloorMap = shell.floorMat.map;
@@ -483,6 +512,13 @@ export function OfficeScene3D({
         const hitRole = firstHit.object.userData.roleKey as RoleKey | undefined;
         if (hitRole) {
           onSelectRoleRef.current(hitRole);
+          return;
+        }
+        const hitDept = firstHit.object.userData.departmentKey as
+          | DepartmentKey
+          | undefined;
+        if (hitDept) {
+          onSelectDepartmentRef.current?.(hitDept);
           return;
         }
       }

@@ -4,14 +4,22 @@ import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
+  Cpu,
   FastForward,
   Film,
+  Gauge,
   Layers,
   Pause,
   Play,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Zap,
 } from 'lucide-react';
+import type {
+  BackendEngineMetrics,
+  RenderSpeedProfile,
+} from '../api/studioActions';
 import { SEAT_BY_KEY, SEATS } from '../data/studioData';
 import type { DepartmentKey } from '../scene/officeLayout';
 import type { Job, JobStatus, RoleKey } from '../types/studio';
@@ -23,9 +31,11 @@ import {
 } from '../utils/studioLogic';
 import type {
   AutomationLogEntry,
+  AutomationLogKind,
   AutomationPolicy,
   ClosedLoopFlowSummary,
 } from '../utils/workflowEngine';
+import { RenderSpeedChartPanel } from './RenderSpeedChartPanel';
 import { SlideDrawer } from './SlideDrawer';
 import { StatusBadge } from './StatusBadge';
 
@@ -37,15 +47,21 @@ interface LobbyOverviewProps {
   queuedJobs: Job[];
   isAutoPilotActive: boolean;
   isRunningCycle: boolean;
+  isAuditingQa: boolean;
+  renderProfile: RenderSpeedProfile;
+  backendMetrics: BackendEngineMetrics | null;
   automationPolicy: AutomationPolicy;
   automationLog: AutomationLogEntry[];
   onChangeAutomationPolicy: (patch: Partial<AutomationPolicy>) => void;
+  onChangeRenderProfile: (profile: RenderSpeedProfile) => void;
+  onRunPrecisionAudit: () => void;
   onToggleAutoPilot: () => void;
   onRunSingleAutoPilotStep: () => void;
   onRunSmartBatchCycle: () => void;
   onSelectStatusFilter: (status: JobStatus) => void;
   onSelectSeatFilter?: (roleKey: RoleKey) => void;
   onOpenVault?: () => void;
+  isDark?: boolean;
 }
 
 const PIPELINE_STATION_ORDER: RoleKey[] = [
@@ -67,7 +83,7 @@ const DEPT_DOT_CLASSES: Record<DepartmentKey, string> = {
   executive: 'bg-amber-600 dark:bg-amber-400',
 };
 
-const LOG_BADGE_CLASSES: Record<AutomationLogEntry['kind'], string> = {
+const LOG_BADGE_CLASSES: Record<AutomationLogKind, string> = {
   complete_and_register_video:
     'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
   jev_auto_approve:
@@ -80,7 +96,35 @@ const LOG_BADGE_CLASSES: Record<AutomationLogEntry['kind'], string> = {
     'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
   promote_dispatch:
     'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300',
+  precision_audit:
+    'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-200',
+  turbo_render_step:
+    'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700 dark:bg-sky-950/70 dark:text-sky-200',
+  qa_blocked:
+    'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-700 dark:bg-rose-950/70 dark:text-rose-200',
+  auto_revise_round_1:
+    'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200',
+  self_heal_recovery:
+    'border-teal-300 bg-teal-50 text-teal-900 dark:border-teal-700 dark:bg-teal-950/70 dark:text-teal-200',
 };
+
+const RENDER_PROFILE_OPTIONS: Array<{
+  id: RenderSpeedProfile;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'standard', label: 'Chuẩn 1×', hint: 'Tuần tự cơ bản' },
+  {
+    id: 'turbo_parallel',
+    label: 'Turbo 3 làn',
+    hint: '4× TTS + FFmpeg stream-copy',
+  },
+  {
+    id: 'precision_max',
+    label: 'Siêu chính xác',
+    hint: 'Khóa kiểm định nội dung ≥90đ',
+  },
+];
 
 export function LobbyOverview({
   stats,
@@ -90,17 +134,38 @@ export function LobbyOverview({
   queuedJobs,
   isAutoPilotActive,
   isRunningCycle,
+  isAuditingQa,
+  renderProfile,
+  backendMetrics,
   automationPolicy,
   automationLog,
   onChangeAutomationPolicy,
+  onChangeRenderProfile,
+  onRunPrecisionAudit,
   onToggleAutoPilot,
   onRunSingleAutoPilotStep,
   onRunSmartBatchCycle,
   onSelectStatusFilter,
   onSelectSeatFilter,
   onOpenVault,
+  isDark = false,
 }: LobbyOverviewProps) {
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
+
+  const displayedLogs: AutomationLogEntry[] =
+    automationLog.length > 0
+      ? automationLog
+      : (backendMetrics?.recentLogs ?? []).map((entry) => ({
+          id: entry.id,
+          timestamp: entry.timestamp,
+          kind: (entry.actionKind in LOG_BADGE_CLASSES
+            ? entry.actionKind
+            : 'bump_running_job') as AutomationLogKind,
+          badge: entry.badge,
+          summary: entry.summary,
+          auditScore: entry.auditScore,
+          durationMs: entry.durationMs,
+        }));
 
   const statTiles: {
     status: JobStatus;
@@ -195,7 +260,7 @@ export function LobbyOverview({
         className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
       >
         {/* Top Row: 6 KPI Tiles + Automation Engine Controls */}
-        <div className="flex flex-col divide-y divide-slate-200 lg:flex-row lg:items-center lg:justify-between lg:divide-x lg:divide-y-0 dark:divide-slate-800">
+        <div className="flex flex-col divide-y divide-slate-200 xl:flex-row xl:items-center xl:justify-between xl:divide-x xl:divide-y-0 dark:divide-slate-800">
           <div className="grid flex-1 grid-cols-3 divide-x divide-y divide-slate-100 sm:grid-cols-6 sm:divide-y-0 dark:divide-slate-800">
             {statTiles.map((tile) => (
               <button
@@ -203,9 +268,9 @@ export function LobbyOverview({
                 type="button"
                 onClick={() => onSelectStatusFilter(tile.status)}
                 data-testid={tile.testId}
-                className="flex flex-col justify-center px-3.5 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                className="flex flex-col justify-center px-2.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
-                <span className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <span className="text-[11px] font-medium whitespace-nowrap text-slate-500 dark:text-slate-400">
                   {tile.label}
                 </span>
                 <span
@@ -217,14 +282,26 @@ export function LobbyOverview({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 lg:justify-end">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-2.5 xl:justify-end">
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isAuditingQa}
+                onClick={onRunPrecisionAudit}
+                data-testid="btn-run-precision-audit"
+                title="Quét kiểm định 6 chiều nội dung & 4 luật cứng QA ngay trên Server"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-900 whitespace-nowrap transition-colors hover:bg-emerald-100/80 disabled:opacity-50 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-900/50"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isAuditingQa ? 'Đang quét...' : 'Kiểm định QA'}</span>
+              </button>
+
               <button
                 type="button"
                 disabled={isRunningCycle}
                 onClick={onRunSingleAutoPilotStep}
                 data-testid="btn-step-autopilot"
-                title="Thực thi 1 bước ưu tiên cao nhất trong luồng tự động hóa"
+                title="Thực thi 1 bước ưu tiên cao nhất trong luồng tự động hóa trên server"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
@@ -236,11 +313,11 @@ export function LobbyOverview({
                 disabled={isRunningCycle}
                 onClick={onRunSmartBatchCycle}
                 data-testid="btn-batch-cycle"
-                title="Thực thi đồng thời tối đa 3 hành động thông minh trên các làn song song"
+                title="Thực thi nguyên tử tối đa 6 làn song song kèm tự phục hồi lỗi & kiểm định Jev ≥ 0.85"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#1E3A5F] px-2.5 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#162d4b] disabled:opacity-50 dark:border-sky-500 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isRunningCycle ? 'Đang xử lý...' : 'Chu kỳ 3 làn'}</span>
+                <span>{isRunningCycle ? 'Đang xử lý...' : 'Sóng 6 làn'}</span>
               </button>
 
               <button
@@ -275,7 +352,7 @@ export function LobbyOverview({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 text-xs font-semibold text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Luồng &amp; Luật ({analytics.overallCompletionPercent}%)</span>
+              <span>Luồng &amp; Backend ({analytics.overallCompletionPercent}%)</span>
             </button>
           </div>
         </div>
@@ -344,22 +421,62 @@ export function LobbyOverview({
             </button>
           </div>
 
-          {/* Live Next Planned Action Preview */}
-          <div
-            data-testid="next-planned-action-preview"
-            className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300"
-          >
-            <Sparkles
-              className="h-3.5 w-3.5 shrink-0 text-[#1E3A5F] dark:text-sky-400"
-              aria-hidden="true"
-            />
-            <span className="truncate">
-              {flowSummary.nextPlannedAction
-                ? `Tác vụ tự động kế tiếp: ${flowSummary.nextPlannedAction.reason}`
-                : 'Chu trình tự động ổn định — không còn tác vụ chờ xử lý.'}
-            </span>
+          {/* Live Next Planned Action Preview + Compact Backend Accuracy & Speed Readout */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <div
+              data-testid="next-planned-action-preview"
+              className="flex min-w-0 flex-1 items-center gap-1.5"
+            >
+              <Sparkles
+                className="h-3.5 w-3.5 shrink-0 text-[#1E3A5F] dark:text-sky-400"
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {flowSummary.nextPlannedAction
+                  ? `Tác vụ tự động kế tiếp: ${flowSummary.nextPlannedAction.reason}`
+                  : 'Chu trình tự động ổn định — không còn tác vụ chờ xử lý.'}
+              </span>
+            </div>
+
+            {backendMetrics && (
+              <button
+                type="button"
+                onClick={() => setIsAnalyticsOpen(true)}
+                data-testid="backend-inline-metrics"
+                className="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-600 tabular-nums transition-colors hover:text-[#1E3A5F] dark:text-slate-300 dark:hover:text-sky-300"
+              >
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                  Nội dung {backendMetrics.contentAccuracyPercent}%
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="inline-flex items-center gap-1 font-semibold text-[#1E3A5F] dark:text-sky-400">
+                  <Zap className="h-3 w-3" aria-hidden="true" />
+                  Dựng {backendMetrics.renderSpeed.speedupFactor}× (~
+                  {backendMetrics.renderSpeed.optimizedMinPerEp}p/tập)
+                </span>
+                {backendMetrics.multiThreadHealth && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Jev {backendMetrics.multiThreadHealth.averageJevConfidence.toFixed(2)} ·{' '}
+                      {backendMetrics.multiThreadHealth.healthyLaneCount}/6 làn khỏe
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Real-Time Render Speed & 3-Mode Comparison Visualization (Recharts) */}
+        <RenderSpeedChartPanel
+          renderProfile={renderProfile}
+          backendMetrics={backendMetrics}
+          activeProductionLanes={flowSummary.parallelProductionBusy}
+          isDark={isDark}
+          onChangeRenderProfile={onChangeRenderProfile}
+        />
       </section>
 
       {/* Pipeline Topology, Automation Policy & Live Execution Log Drawer */}
@@ -371,6 +488,206 @@ export function LobbyOverview({
         testId="pipeline-analytics-drawer"
       >
         <div className="space-y-6">
+          {/* Backend Precision Content QA & High-Speed Render Engine */}
+          <div
+            data-testid="backend-precision-panel"
+            className="space-y-3.5 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/90"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cpu
+                  className="h-4 w-4 text-[#1E3A5F] dark:text-sky-400"
+                  aria-hidden="true"
+                />
+                <h3 className="text-xs font-bold tracking-wide text-slate-900 uppercase dark:text-slate-100">
+                  Động cơ Backend: Chính xác Nội dung &amp; Tăng tốc Dựng
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                disabled={isAuditingQa}
+                onClick={onRunPrecisionAudit}
+                data-testid="btn-drawer-run-audit"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isAuditingQa ? 'Đang kiểm định...' : 'Quét 6 chiều QA'}</span>
+              </button>
+            </div>
+
+            {/* 3-Mode Render Speed Profile Switcher */}
+            <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
+              {RENDER_PROFILE_OPTIONS.map((opt) => {
+                const active = renderProfile === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`render-profile-${opt.id}`}
+                    onClick={() => onChangeRenderProfile(opt.id)}
+                    className={`rounded-md px-2 py-1.5 text-left transition-colors ${
+                      active
+                        ? 'bg-[#1E3A5F] text-white shadow-xs dark:bg-sky-600'
+                        : 'text-slate-700 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold leading-tight">
+                      {opt.label}
+                    </div>
+                    <div
+                      className={`mt-0.5 truncate text-[10px] ${
+                        active
+                          ? 'text-sky-100'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {opt.hint}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {backendMetrics && (
+              <>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                      <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                      Chính xác nội dung
+                    </div>
+                    <div
+                      data-testid="metric-content-accuracy"
+                      className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums dark:text-emerald-400"
+                    >
+                      {backendMetrics.contentAccuracyPercent}%
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {backendMetrics.passedJobCount}/
+                      {backendMetrics.auditedJobCount} thẻ đạt ·{' '}
+                      {backendMetrics.blockedJobCount} bị chặn
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                      <Gauge className="h-3 w-3 text-[#1E3A5F] dark:text-sky-400" />
+                      Tốc độ dựng
+                    </div>
+                    <div
+                      data-testid="metric-render-speedup"
+                      className="mt-1 font-mono text-lg font-bold text-[#1E3A5F] tabular-nums dark:text-sky-400"
+                    >
+                      {backendMetrics.renderSpeed.speedupFactor}×
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {backendMetrics.renderSpeed.optimizedMinPerEp}p/tập (gốc{' '}
+                      {backendMetrics.renderSpeed.baselineMinPerEp}p) · Tiết kiệm{' '}
+                      {backendMetrics.renderSpeed.minutesSavedPer100Pack}p
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                      <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                      Khóa đồng thời
+                    </div>
+                    <div
+                      data-testid="metric-mutex-safety"
+                      className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-100"
+                    >
+                      {backendMetrics.duplicateCollisions === 0
+                        ? '0 trùng làn'
+                        : `${backendMetrics.duplicateCollisions} xung đột`}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Mutex {backendMetrics.mutexExecutions} lượt ·{' '}
+                      {backendMetrics.lastCycleDurationMs}ms/chu kỳ
+                    </div>
+                  </div>
+                </div>
+
+                {/* Render Engine Pipeline Architecture Note */}
+                <div className="rounded-lg border border-slate-200/80 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                    Luồng dựng tối ưu:
+                  </span>{' '}
+                  {backendMetrics.renderSpeed.ttsWorkersPerLane} luồng đọc{' '}
+                  <span className="font-mono text-[10px]">eleven_v4</span> song
+                  song/làn · {backendMetrics.renderSpeed.ffmpegPipeline} ·{' '}
+                  {backendMetrics.renderSpeed.cacheHitStrategy}.
+                </div>
+
+                {/* 6-Dimension Server Audit Results per Active Job */}
+                {backendMetrics.jobAudits.length > 0 && (
+                  <div
+                    data-testid="backend-job-audit-list"
+                    className="space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Kiểm định 6 chiều trên Server</span>
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                        {backendMetrics.jobAudits.length} việc đang theo dõi
+                      </span>
+                    </div>
+                    <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                      {backendMetrics.jobAudits.slice(0, 8).map((audit) => {
+                        const failedChecks = audit.checks.filter(
+                          (c) => !c.passed
+                        );
+                        return (
+                          <div
+                            key={audit.jobId}
+                            className="rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/50"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                                {audit.episodeNumber != null
+                                  ? `Tập ${audit.episodeNumber} — `
+                                  : ''}
+                                {audit.title}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                  {audit.score}/100
+                                </span>
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 font-bold ${
+                                    audit.verdict === 'PASS'
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : audit.verdict === 'REVISE'
+                                        ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {audit.verdict}
+                                </span>
+                              </div>
+                            </div>
+                            {failedChecks.length > 0 ? (
+                              <p className="mt-1 text-[10px] text-rose-700 dark:text-rose-300">
+                                {failedChecks
+                                  .map((c) => `${c.label}: ${c.detail}`)
+                                  .join(' · ')}
+                              </p>
+                            ) : (
+                              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                Đạt đủ 6/6 tiêu chí (4 luật cứng · chống lệch nội
+                                dung · giọng đọc · cấu trúc kịch bản · chống trùng
+                                làn)
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
           {/* Bottleneck Notice */}
           {analytics.bottleneckReason && (
             <div
@@ -464,33 +781,45 @@ export function LobbyOverview({
           <div className="space-y-2.5" data-testid="automation-execution-log">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
-                Nhật ký điều phối tự động
+                Nhật ký điều phối tự động (Server)
               </h3>
               <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                {automationLog.length} sự kiện
+                {displayedLogs.length} sự kiện
               </span>
             </div>
 
-            {automationLog.length === 0 ? (
+            {displayedLogs.length === 0 ? (
               <div className="flex items-center gap-2 rounded-xl border border-dashed border-slate-200 p-3.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <CheckCircle2 className="h-4 w-4 shrink-0 opacity-70" />
                 <span>
-                  Nhấn “Chạy 1 nhịp” hoặc “Chu kỳ 3 làn” để xem động cơ tự động hóa điều phối và ghi nhật ký trực tiếp.
+                  Nhấn “Kiểm định QA”, “Chạy 1 nhịp” hoặc “Sóng 6 làn” để xem động cơ server điều phối nguyên tử và ghi nhật ký trực tiếp.
                 </span>
               </div>
             ) : (
               <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
-                {automationLog.map((entry) => (
+                {displayedLogs.map((entry) => (
                   <div
                     key={entry.id}
                     className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
                   >
                     <div className="min-w-0 space-y-1">
-                      <span
-                        className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${LOG_BADGE_CLASSES[entry.kind]}`}
-                      >
-                        {entry.badge}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${LOG_BADGE_CLASSES[entry.kind]}`}
+                        >
+                          {entry.badge}
+                        </span>
+                        {entry.auditScore != null && (
+                          <span className="font-mono text-[10px] font-semibold text-emerald-700 tabular-nums dark:text-emerald-400">
+                            QA {entry.auditScore}đ
+                          </span>
+                        )}
+                        {entry.durationMs != null && (
+                          <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                            {entry.durationMs}ms
+                          </span>
+                        )}
+                      </div>
                       <p className="leading-snug text-slate-800 dark:text-slate-200">
                         {entry.summary}
                       </p>

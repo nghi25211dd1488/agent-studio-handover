@@ -309,6 +309,15 @@ export function OfficeFloorPlan({
                   isActive ? 'bg-white' : DEPT_ACCENT_BAR[deptKey]
                 }`}
               />
+              <span
+                className={`font-mono text-[10px] font-bold ${
+                  isActive
+                    ? 'text-white/90'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {dept.roomCode}
+              </span>
               <span>{dept.shortName}</span>
               <span
                 className={`font-mono text-[10px] tabular-nums ${
@@ -337,6 +346,7 @@ export function OfficeFloorPlan({
             selectedDepartment={selectedDepartment}
             movementMode={movementMode}
             onSelectRole={handleSelectRole}
+            onSelectDepartment={handleSelectDepartment}
             onHintChange={setMoveHint}
           />
 
@@ -453,6 +463,9 @@ export function OfficeFloorPlan({
                       aria-hidden="true"
                       className={`h-3.5 w-1 shrink-0 rounded-full ${DEPT_ACCENT_BAR[deptKey]}`}
                     />
+                    <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      {dept.roomCode}
+                    </span>
                     <span className="truncate text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100">
                       {dept.name}
                     </span>

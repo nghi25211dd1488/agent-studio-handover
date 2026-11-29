@@ -14,6 +14,14 @@ import {
   DEPARTMENTS,
   WORKSTATION_LAYOUTS,
 } from '../scene/officeLayout';
+import {
+  buildDriveEmbedPreviewUrl,
+  buildEpisodeChapterTimeline,
+  extractGoogleDriveFileId,
+  findActiveChapter,
+  formatTimecodeMmSs,
+  resolveInSpaceVideoSources,
+} from './videoPreview';
 import type { Job, RoleKey, StudioData } from '../types/studio';
 
 function makeJob(overrides: Partial<Job>): Job {
@@ -95,6 +103,33 @@ test('3D Department Layout invariants: all 9 seats belong to 1 of 4 rooms, insid
       );
     }
   }
+
+  // Every department has a unique exterior doorway nameplate sign (P.01–P.04) within floorplate bounds
+  const roomCodes = new Set<string>();
+  for (const deptKey of DEPARTMENT_ORDER) {
+    const dept = DEPARTMENTS[deptKey];
+    assert.match(dept.roomCode, /^P\.0[1-4]$/);
+    roomCodes.add(dept.roomCode);
+    assert.ok(dept.doorTitle.length >= 6);
+    assert.ok(dept.doorSubtitle.length >= 6);
+    assert.ok(
+      dept.doorSign.overheadX >= -9.5 && dept.doorSign.overheadX <= 9.5,
+      `${deptKey} doorSign.overheadX out of floorplate`
+    );
+    assert.ok(
+      dept.doorSign.overheadZ >= -6.5 && dept.doorSign.overheadZ <= 6.5,
+      `${deptKey} doorSign.overheadZ out of floorplate`
+    );
+    assert.ok(
+      dept.doorSign.jambX >= -9.5 && dept.doorSign.jambX <= 9.5,
+      `${deptKey} doorSign.jambX out of floorplate`
+    );
+    assert.ok(
+      dept.doorSign.jambZ >= -6.5 && dept.doorSign.jambZ <= 6.5,
+      `${deptKey} doorSign.jambZ out of floorplate`
+    );
+  }
+  assert.equal(roomCodes.size, 4);
 });
 
 test('pickLeastLoadedLane balances across 3 parallel production lanes', () => {
@@ -280,4 +315,52 @@ test('resolveSmartNextRoleKey routes kiem-duyet to least-loaded production lane 
   assert.equal(summary.parallelProductionBusy, 2);
   assert.equal(summary.parallelWritingBusy, 1);
   assert.equal(summary.stages.length, 4);
+});
+
+test('In-Space Video Preview resolver validates Drive IDs safely, detects MP4 streams, and builds 5-chapter timelines', () => {
+  // Valid Drive URL extraction & embed builder
+  const extracted = extractGoogleDriveFileId(
+    null,
+    'https://drive.google.com/file/d/15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V/view'
+  );
+  assert.equal(extracted, '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V');
+  assert.equal(
+    buildDriveEmbedPreviewUrl(extracted, null),
+    'https://drive.google.com/file/d/15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V/preview'
+  );
+
+  // Rejects unsafe protocols and non-Google domains
+  assert.equal(extractGoogleDriveFileId(null, 'javascript:alert(1)'), null);
+  assert.equal(
+    extractGoogleDriveFileId(null, 'https://evil.example.com/file/d/1234567890/view'),
+    null
+  );
+
+  // Source resolution prefers native direct_video for MP4 URLs and studio_cinema + Drive embed otherwise
+  const mp4Sources = resolveInSpaceVideoSources({
+    driveFileId: '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V',
+    driveUrl: 'https://cdn.example.com/videos/ep001.mp4',
+  });
+  assert.equal(mp4Sources.defaultMode, 'direct_video');
+  assert.equal(mp4Sources.hasDriveEmbed, true);
+
+  const driveSources = resolveInSpaceVideoSources({
+    driveFileId: '15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V',
+    driveUrl: 'https://drive.google.com/file/d/15ds-FDfQlFN7-yzidgbiWHulIdaNoZ0V/view',
+  });
+  assert.equal(driveSources.defaultMode, 'studio_cinema');
+  assert.equal(driveSources.hasDriveEmbed, true);
+
+  // 5-chapter timeline & active chapter lookup
+  const chapters = buildEpisodeChapterTimeline({
+    episodeNumber: 1,
+    title: 'What an Ordinary Day Looked Like for a Roman Baker',
+    durationSec: 2000,
+  });
+  assert.equal(chapters.length, 5);
+  assert.equal(chapters[0]!.startSec, 0);
+  assert.equal(chapters[4]!.endSec, 2000);
+  assert.equal(findActiveChapter(chapters, 100)?.index, 1);
+  assert.equal(findActiveChapter(chapters, 1000)?.index, 3);
+  assert.equal(formatTimecodeMmSs(125), '02:05');
 });

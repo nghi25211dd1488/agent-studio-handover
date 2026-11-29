@@ -7,14 +7,25 @@ import {
   bumpJobProgress,
   checkResourceHealth,
   deleteDispatch,
+  getBackendEngineMetrics,
+  getPromptRouterConfig,
   getStudio,
   promoteDispatch,
   raiseQuestion,
-  registerVideo,
   requestRevision,
+  resetPromptRouterDefaults,
+  runAutomationCycle,
+  runPrecisionAudit,
   setJobPolicyViolationsForPreview,
+  simulatePromptRoute,
   submitForApproval,
+  updateAgentPromptProfile,
   updateJobStatus,
+  type BackendEngineMetrics,
+  type PromptRouterConfigResponse,
+  type RenderSpeedProfile,
+  type RoutingStrategy,
+  type SimulationFaultPreset,
 } from './api/studioActions';
 import { BossDesk } from './components/BossDesk';
 import { BriefIntakeDesk } from './components/BriefIntakeDesk';
@@ -22,6 +33,8 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DispatchBoard, type BoardFilter } from './components/DispatchBoard';
 import { LobbyOverview } from './components/LobbyOverview';
 import { OfficeFloorPlan } from './components/OfficeFloorPlan';
+import { PriorityToastStack } from './components/PriorityToastStack';
+import { PromptRouterStudio } from './components/PromptRouterStudio';
 import {
   AUTO_HEALTH_REFRESH_INTERVAL_MS,
   ResourceRoom,
@@ -44,22 +57,41 @@ import {
   groupJobsByStatus,
 } from './utils/studioLogic';
 import {
+  detectStudioTransitionToasts,
+  dismissToast,
+  enqueueToast,
+  pruneExpiredToasts,
+  reconcileResolvedToasts,
+  type CreateToastInput,
+  type PriorityToast,
+  type ToastActionLink,
+} from './utils/toastNotifications';
+import {
   computeDepartmentFlowSummary,
   DEFAULT_AUTOMATION_POLICY,
-  planNextAutomationActions,
   type AutomationLogEntry,
+  type AutomationLogKind,
   type AutomationPolicy,
-  type PlannedAutomationAction,
 } from './utils/workflowEngine';
 
-const ACTION_BADGE_MAP: Record<PlannedAutomationAction['kind'], string> = {
-  complete_and_register_video: 'KHO VIDEO',
-  jev_auto_approve: 'JEV DUYỆT',
-  submit_completed_job: 'TRÌNH DUYỆT',
-  start_idle_lane_job: 'CÂN BẰNG LÀN',
-  bump_running_job: '+1 BƯỚC',
-  promote_dispatch: 'NÂNG BRIEF',
-};
+function normalizeServerLogKind(kind: string): AutomationLogKind {
+  switch (kind) {
+    case 'complete_and_register_video':
+    case 'jev_auto_approve':
+    case 'submit_completed_job':
+    case 'start_idle_lane_job':
+    case 'bump_running_job':
+    case 'promote_dispatch':
+    case 'precision_audit':
+    case 'turbo_render_step':
+    case 'qa_blocked':
+    case 'auto_revise_round_1':
+    case 'self_heal_recovery':
+      return kind;
+    default:
+      return 'bump_running_job';
+  }
+}
 
 const EMPTY_STUDIO: StudioData = {
   jobs: [],
@@ -87,10 +119,18 @@ export function App() {
   const [isResourceDrawerOpen, setIsResourceDrawerOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
-  // Closed-Loop Workflow Automation State
+  // Closed-Loop Workflow Automation & Backend Precision Engine State
   const [isAutoPilotActive, setIsAutoPilotActive] = useState(false);
   const [isRunningCycle, setIsRunningCycle] = useState(false);
+  const [isAuditingQa, setIsAuditingQa] = useState(false);
   const runningCycleRef = useRef(false);
+  const [renderProfile, setRenderProfile] =
+    useState<RenderSpeedProfile>('turbo_parallel');
+  const [backendMetrics, setBackendMetrics] =
+    useState<BackendEngineMetrics | null>(null);
+  const [routerConfig, setRouterConfig] =
+    useState<PromptRouterConfigResponse | null>(null);
+  const [isLoadingRouterConfig, setIsLoadingRouterConfig] = useState(true);
   const [automationPolicy, setAutomationPolicy] = useState<AutomationPolicy>(
     DEFAULT_AUTOMATION_POLICY
   );
@@ -99,26 +139,112 @@ export function App() {
   const [lastHealthSyncAt, setLastHealthSyncAt] = useState<string>(() =>
     new Date().toISOString()
   );
-  const [notice, setNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<PriorityToast[]>([]);
+  const isToastPausedRef = useRef(false);
+  const prevStudioRef = useRef<StudioData | null>(null);
+  const prevMetricsRef = useRef<BackendEngineMetrics | null>(null);
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
     return document.documentElement.classList.contains('dark');
   });
 
-  const showNotice = useCallback((message: string) => {
-    setNotice(message);
+  const pushToast = useCallback((input: CreateToastInput) => {
+    setToasts((prev) => enqueueToast(prev, input));
   }, []);
+
+  const showNotice = useCallback(
+    (message: string, title = 'Cập nhật Studio') => {
+      pushToast({
+        priority: 'info',
+        category: 'general',
+        title,
+        message,
+      });
+    },
+    [pushToast]
+  );
+
+  const handleDismissToast = useCallback((id: string) => {
+    setToasts((prev) => dismissToast(prev, id));
+  }, []);
+
+  const handleClearAllToasts = useCallback(() => {
+    setToasts([]);
+  }, []);
+
+  const handleTriggerToastAction = useCallback(
+    (action: ToastActionLink, toastId: string) => {
+      if (action.targetTab) {
+        setActiveTab(action.targetTab);
+      }
+      if (action.scrollTargetId) {
+        window.setTimeout(() => {
+          document
+            .getElementById(action.scrollTargetId!)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
+      setToasts((prev) => dismissToast(prev, toastId));
+    },
+    []
+  );
+
+  const applyStudioSnapshot = useCallback(
+    (
+      nextStudio: StudioData,
+      nextMetrics?: BackendEngineMetrics | null
+    ): Set<string> => {
+      const resolvedMetrics =
+        nextMetrics !== undefined ? nextMetrics : prevMetricsRef.current;
+      const detected = detectStudioTransitionToasts({
+        prevStudio: prevStudioRef.current,
+        nextStudio,
+        prevMetrics: prevMetricsRef.current,
+        nextMetrics: resolvedMetrics,
+      });
+
+      prevStudioRef.current = nextStudio;
+      if (nextMetrics !== undefined) {
+        prevMetricsRef.current = nextMetrics;
+      }
+
+      setStudio(nextStudio);
+      if (nextMetrics) {
+        setBackendMetrics(nextMetrics);
+      }
+
+      setToasts((prev) => {
+        let queue = reconcileResolvedToasts(prev, nextStudio);
+        for (const item of detected) {
+          queue = enqueueToast(queue, item);
+        }
+        return queue;
+      });
+
+      return new Set(
+        detected
+          .map((item) => item.dedupeKey)
+          .filter((key): key is string => Boolean(key))
+      );
+    },
+    []
+  );
 
   const appendAutomationLogs = useCallback((entries: AutomationLogEntry[]) => {
     if (entries.length === 0) return;
     setAutomationLog((prev) => [...entries, ...prev].slice(0, 24));
   }, []);
 
+  // Auto-prune expired timed toasts every 500ms (pauses cleanly while hovered)
   useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+    const intervalId = window.setInterval(() => {
+      if (isToastPausedRef.current) return;
+      setToasts((prev) =>
+        prev.length === 0 ? prev : pruneExpiredToasts(prev, Date.now())
+      );
+    }, 500);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   // Global keyboard shortcut: Ctrl+K / Cmd+K to open Command Palette
   useEffect(() => {
@@ -141,19 +267,39 @@ export function App() {
       }
 
       try {
-        const data = await getStudio();
-        setStudio(data);
+        const [data, metrics, router] = await Promise.all([
+          getStudio(),
+          getBackendEngineMetrics({ renderProfile }).catch(() => null),
+          getPromptRouterConfig().catch(() => null),
+        ]);
+        applyStudioSnapshot(data, metrics);
+        if (router) setRouterConfig(router);
         if (isManualRefresh) {
           showNotice(
-            'Đã đồng bộ toàn bộ dữ liệu hệ thống v2 (getStudio: jobs, dispatches, approvals, questions, presences, resources, messages, videos).'
+            'Đã đồng bộ toàn bộ dữ liệu Studio, Prompt Router và động cơ kiểm định nội dung.',
+            'Đồng bộ hoàn tất'
           );
         }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải dữ liệu từ máy chủ Agent Studio.';
+        pushToast({
+          priority: 'critical',
+          category: 'system_error',
+          title: 'Lỗi kết nối hệ thống Studio',
+          message: msg,
+          meta: 'Kiểm tra kết nối backend hoặc thử đồng bộ lại',
+          dedupeKey: 'system-load-error',
+        });
       } finally {
         setIsLoading(false);
+        setIsLoadingRouterConfig(false);
         setIsRefreshing(false);
       }
     },
-    [showNotice]
+    [renderProfile, applyStudioSnapshot, showNotice, pushToast]
   );
 
   useEffect(() => {
@@ -168,7 +314,7 @@ export function App() {
       void (async () => {
         try {
           const data = await getStudio();
-          if (!cancelled) setStudio(data);
+          if (!cancelled) applyStudioSnapshot(data);
         } catch {
           // Keep showing the last good snapshot.
         }
@@ -178,20 +324,36 @@ export function App() {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [applyStudioSnapshot]);
 
   const handleCheckResourceHealth = useCallback(
     async (options?: { silent?: boolean }) => {
-      const next = await checkResourceHealth({ providerIds: ['all'] });
-      setStudio(next);
-      setLastHealthSyncAt(new Date().toISOString());
-      if (!options?.silent) {
-        showNotice(
-          'Đã kiểm tra tình trạng sức khỏe và hạn dùng cho toàn bộ nguồn AI (checkResourceHealth).'
-        );
+      try {
+        const next = await checkResourceHealth({ providerIds: ['all'] });
+        applyStudioSnapshot(next);
+        setLastHealthSyncAt(new Date().toISOString());
+        if (!options?.silent) {
+          pushToast({
+            priority: 'success',
+            category: 'general',
+            title: 'Kiểm tra Nguồn AI hoàn tất',
+            message:
+              'Đã cập nhật tình trạng sức khỏe và hạn dùng cho toàn bộ nhà cung cấp AI.',
+          });
+        }
+      } catch (err) {
+        if (!options?.silent) {
+          pushToast({
+            priority: 'critical',
+            category: 'system_error',
+            title: 'Lỗi kiểm tra sức khỏe Nguồn AI',
+            message:
+              err instanceof Error ? err.message : 'Không thể kiểm tra nguồn AI.',
+          });
+        }
       }
     },
-    [showNotice]
+    [applyStudioSnapshot, pushToast]
   );
 
   useEffect(() => {
@@ -281,11 +443,40 @@ export function App() {
     question: string;
     quickOptions: string[];
   }) => {
-    const next = await raiseQuestion(params);
-    setStudio(next);
-    showNotice(
-      `Ghế ${params.fromRoleKey} đã gửi câu hỏi nóng lên Bàn Chủ Studio và tạm dừng việc chờ chỉ đạo (raiseQuestion).`
-    );
+    try {
+      const next = await raiseQuestion(params);
+      const emittedKeys = applyStudioSnapshot(next);
+      const created = next.questions.find(
+        (q) => q.jobId === params.jobId && q.status === 'open'
+      );
+      const dedupeKey = created
+        ? `urgent-question-${created.id}`
+        : `urgent-question-job-${params.jobId}`;
+      if (!emittedKeys.has(dedupeKey)) {
+        pushToast({
+          priority: 'urgent',
+          category: 'urgent_question',
+          title: `Câu hỏi khẩn từ ghế ${params.fromRoleKey}`,
+          message: params.question,
+          meta: 'Tạm dừng luồng · Cần Chủ Studio chốt ngay',
+          dedupeKey,
+          autoDismissMs: null,
+          action: {
+            label: 'Trả lời ngay',
+            targetTab: 'boss',
+            scrollTargetId: 'khu-f',
+          },
+        });
+      }
+    } catch (err) {
+      pushToast({
+        priority: 'critical',
+        category: 'system_error',
+        title: 'Không thể gửi câu hỏi khẩn',
+        message:
+          err instanceof Error ? err.message : 'Lỗi máy chủ khi gửi câu hỏi.',
+      });
+    }
   };
 
   const handleApproveAndHandoff = async (params: {
@@ -294,11 +485,28 @@ export function App() {
     overrideBrief?: string;
     autoStart: boolean;
   }) => {
-    const next = await approveAndHandoff(params);
-    setStudio(next);
-    showNotice(
-      `Đã duyệt & bàn giao việc sang ghế ${params.targetRoleKey} (approveAndHandoff · autoStart: ${String(params.autoStart)}).`
-    );
+    try {
+      const next = await approveAndHandoff(params);
+      applyStudioSnapshot(next);
+      pushToast({
+        priority: 'success',
+        category: 'general',
+        title: `Đã duyệt & bàn giao sang ${params.targetRoleKey}`,
+        message: params.autoStart
+          ? 'Công việc đã được kích hoạt chạy ngay trên làn đích.'
+          : 'Công việc đã được xếp hàng chờ trên làn đích.',
+      });
+    } catch (err) {
+      pushToast({
+        priority: 'critical',
+        category: 'system_error',
+        title: 'Lỗi duyệt bàn giao',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không thể duyệt bàn giao trên server.',
+      });
+    }
   };
 
   const handleRequestRevision = async (params: {
@@ -306,10 +514,13 @@ export function App() {
     feedback: string;
   }) => {
     const next = await requestRevision(params);
-    setStudio(next);
-    showNotice(
-      'Đã gửi yêu cầu chỉnh sửa và đưa việc về trạng thái Đang chạy (requestRevision).'
-    );
+    applyStudioSnapshot(next);
+    pushToast({
+      priority: 'urgent',
+      category: 'auto_revise',
+      title: 'Đã gửi yêu cầu chỉnh sửa',
+      message: 'Công việc đã quay lại trạng thái Đang chạy kèm phản hồi của Chủ Studio.',
+    });
   };
 
   const handleAnswerQuestion = async (params: {
@@ -317,17 +528,21 @@ export function App() {
     reply: string;
   }) => {
     const next = await answerQuestion(params);
-    setStudio(next);
-    showNotice(
-      'Đã chốt câu trả lời của Chủ Studio và tiếp tục luồng sản xuất (answerQuestion).'
-    );
+    applyStudioSnapshot(next);
+    pushToast({
+      priority: 'success',
+      category: 'general',
+      title: 'Đã chốt câu hỏi khẩn',
+      message: `Chỉ đạo "${params.reply.slice(0, 72)}" đã được chuyển xuống làn sản xuất để tiếp tục.`,
+    });
   };
 
   const handleAddJobMessage = async (jobId: string, body: string) => {
     const next = await addJobMessage({ jobId, sender: 'boss', body });
-    setStudio(next);
+    applyStudioSnapshot(next);
     showNotice(
-      'Đã gửi tin nhắn của Chủ Studio vào luồng của việc — tin đang ở trạng thái chờ trả lời (addJobMessage).'
+      'Đã gửi tin nhắn của Chủ Studio vào luồng của việc — đang chờ ghế phản hồi.',
+      'Đã gửi tin nhắn'
     );
   };
 
@@ -336,15 +551,32 @@ export function App() {
     violations: PolicyViolation[]
   ) => {
     const next = await setJobPolicyViolationsForPreview({ jobId, violations });
-    setStudio(next);
+    const emittedKeys = applyStudioSnapshot(next);
+    const qaKey = `qa-block-job-${jobId}`;
     if (violations.length > 0) {
-      showNotice(
-        `Cổng QA phát hiện vi phạm (${violations.map((v) => v.code).join(', ')}) — đã khóa nút Duyệt & Chuyển đội thi công.`
-      );
+      if (!emittedKeys.has(qaKey)) {
+        pushToast({
+          priority: 'critical',
+          category: 'qa_block',
+          title: `Cổng QA khóa cứng (${violations.map((v) => v.code).join(', ')})`,
+          message:
+            'Phát hiện vi phạm 4 luật cứng QA — đã khóa nút Duyệt & Chuyển đội thi công.',
+          meta: `${violations.length} vi phạm · Giữ tại Kiểm chứng`,
+          dedupeKey: qaKey,
+          action: {
+            label: 'Mở Bàn Chủ',
+            targetTab: 'boss',
+            scrollTargetId: 'khu-f',
+          },
+        });
+      }
     } else {
-      showNotice(
-        'Đã xác nhận đạt đủ 4 luật cứng tại cổng Muse QA — mở khóa nút Duyệt & Chuyển đội thi công.'
-      );
+      pushToast({
+        priority: 'success',
+        category: 'general',
+        title: 'Đạt đủ 4/4 luật cứng Muse QA',
+        message: 'Đã mở khóa nút Duyệt & Chuyển đội thi công cho thẻ việc.',
+      });
     }
   };
 
@@ -359,8 +591,10 @@ export function App() {
   const videos = currentStudio.videos;
 
   /**
-   * Executes 1..N prioritized closed-loop actions sequentially against the 15 inviolable server actions,
-   * keeping SQLite state strictly consistent and appending structured telemetry to the Automation Log.
+   * Executes 1..N prioritized closed-loop actions atomically on the server
+   * inside the backend concurrency mutex, enforcing 6-dimension precision QA,
+   * duplicate-episode collision guards, and turbo parallel render optimization
+   * in a single round-trip.
    */
   const executePlannedAutomationCycle = useCallback(
     async (maxActions: number) => {
@@ -369,121 +603,258 @@ export function App() {
       setIsRunningCycle(true);
 
       try {
-        let latestStudio = studio ?? (await getStudio());
-        const actions = planNextAutomationActions(
-          latestStudio,
-          automationPolicy,
-          maxActions
+        const result = await runAutomationCycle({
+          maxActions,
+          renderProfile,
+          policy: {
+            autoBalanceLanes: automationPolicy.autoBalanceLanes,
+            autoSubmitCompleted: automationPolicy.autoSubmitCompleted,
+            jevAutoApproveSafe: automationPolicy.jevAutoApproveSafe,
+            autoRegisterCompletedVideo:
+              automationPolicy.autoRegisterCompletedVideo,
+            autoPromoteDispatches: automationPolicy.autoPromoteDispatches,
+          },
+        });
+
+        applyStudioSnapshot(result.studio, result.metrics);
+        if (result.metrics.multiThreadHealth) {
+          setRouterConfig((prev) =>
+            prev
+              ? { ...prev, multiThreadHealth: result.metrics.multiThreadHealth! }
+              : prev
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        const executedLogs: AutomationLogEntry[] = result.executedActions.map(
+          (item, index) => ({
+            id: `srv-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: nowIso,
+            kind: normalizeServerLogKind(item.kind),
+            badge: item.badge,
+            summary: item.summary,
+            auditScore: item.auditScore,
+            durationMs: result.durationMs,
+          })
         );
 
-        if (actions.length === 0) {
-          showNotice(
-            'Động cơ Tự động hóa: Mọi làn đang ổn định hoặc đang chờ Chủ Studio chốt các ngoại lệ QA / câu hỏi mở.'
-          );
-          return;
+        const blockedLogs: AutomationLogEntry[] = result.skippedBlocked.map(
+          (blk, index) => ({
+            id: `blk-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: nowIso,
+            kind: 'qa_blocked',
+            badge: 'CHẶN QA',
+            summary: `Job #${blk.jobId}: ${blk.reason}`,
+            durationMs: result.durationMs,
+          })
+        );
+
+        const combinedLogs = [...executedLogs, ...blockedLogs];
+        appendAutomationLogs(combinedLogs);
+
+        // Emit prioritized push notifications for batch completion, auto-revision, and QA blocks
+        if (blockedLogs.length > 0) {
+          pushToast({
+            priority: 'critical',
+            category: 'qa_block',
+            title: `Cổng QA chặn ${blockedLogs.length} thẻ vi phạm`,
+            message: blockedLogs[0]!.summary,
+            meta: `Khóa cứng 4 luật QA · ${result.durationMs}ms`,
+            dedupeKey: `cycle-qa-blocked-${blockedLogs.length}`,
+            action: {
+              label: 'Xử lý tại Bàn Chủ',
+              targetTab: 'boss',
+              scrollTargetId: 'khu-f',
+            },
+          });
         }
 
-        const newLogs: AutomationLogEntry[] = [];
+        const autoRevised = executedLogs.filter(
+          (l) => l.kind === 'auto_revise_round_1'
+        );
+        if (autoRevised.length > 0) {
+          pushToast({
+            priority: 'urgent',
+            category: 'auto_revise',
+            title: `Jev kích hoạt Tự sửa Vòng 1 (${autoRevised.length} thẻ)`,
+            message: autoRevised[0]!.summary,
+            meta: 'Giới hạn tối đa 1 vòng tự sửa · Đang chạy lại',
+            action: {
+              label: 'Mở Prompt Router',
+              targetTab: 'router',
+            },
+          });
+        }
 
-        for (const action of actions) {
-          const nowIso = new Date().toISOString();
-          try {
-            if (action.kind === 'complete_and_register_video') {
-              await addJobMessage({
-                jobId: action.jobId,
-                sender: 'coordinator',
-                roleKey: 'phan-xu',
-                body: `[JEV COMPLETE] Tập ${action.episodeNumber} vượt qua cổng nghiệm thu QA. Tự động đóng việc & nạp vào Kho Video.`,
-              });
-              await updateJobStatus({ id: action.jobId, status: 'done' });
-              latestStudio = await registerVideo({
-                episodeNumber: action.episodeNumber,
-                title: action.title,
-                driveFileId: action.driveFileId,
-                driveUrl: action.driveUrl,
-                durationSec: action.durationSec,
-                sizeBytes: action.sizeBytes,
-                loudnessLufs: action.loudnessLufs,
-                completedAt: nowIso,
-                jobId: action.jobId,
-              });
-            } else if (action.kind === 'jev_auto_approve') {
-              await addJobMessage({
-                jobId: action.sourceJobId,
-                sender: 'coordinator',
-                roleKey: 'phan-xu',
-                body: action.jevNote,
-              });
-              latestStudio = await approveAndHandoff({
-                approvalId: action.approvalId,
-                targetRoleKey: action.targetRoleKey,
-                overrideBrief: action.overrideBrief,
-                autoStart: action.autoStart,
-              });
-            } else if (action.kind === 'submit_completed_job') {
-              await addJobMessage({
-                jobId: action.jobId,
-                sender: 'coordinator',
-                roleKey: 'phan-xu',
-                body: action.jevNote,
-              });
-              latestStudio = await submitForApproval({
-                jobId: action.jobId,
-                fromRoleKey: action.fromRoleKey,
-                suggestedNextRoleKey: action.suggestedNextRoleKey,
-                summary: action.summary,
-                suggestedNextBrief: action.suggestedNextBrief,
-                artifactIds: action.artifactIds,
-              });
-            } else if (action.kind === 'start_idle_lane_job') {
-              latestStudio = await updateJobStatus({
-                id: action.jobId,
-                status: 'running',
-              });
-            } else if (action.kind === 'bump_running_job') {
-              latestStudio = await bumpJobProgress({ id: action.jobId });
-            } else if (action.kind === 'promote_dispatch') {
-              latestStudio = await promoteDispatch({ id: action.dispatchId });
-            }
-
-            newLogs.push({
-              id: `auto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              timestamp: nowIso,
-              kind: action.kind,
-              badge: ACTION_BADGE_MAP[action.kind],
-              summary: action.reason,
-            });
-          } catch (err) {
-            const msg =
-              err instanceof Error ? err.message : 'Lỗi thực thi tác vụ tự động';
-            newLogs.push({
-              id: `auto-err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              timestamp: nowIso,
-              kind: action.kind,
-              badge: 'CHẶN QA',
-              summary: `${action.reason} — Bị chặn: ${msg}`,
-            });
+        if (executedLogs.length === 0 && blockedLogs.length === 0) {
+          showNotice(
+            'Mọi làn đang ổn định hoặc đang chờ Chủ Studio chốt ngoại lệ QA / câu hỏi mở.',
+            'Động cơ Backend ổn định'
+          );
+        } else if (maxActions >= 6 && executedLogs.length > 0) {
+          const healthyLanes =
+            result.metrics.multiThreadHealth?.healthyLaneCount ?? 6;
+          const badgeCounts = new Map<string, number>();
+          for (const log of executedLogs) {
+            badgeCounts.set(log.badge, (badgeCounts.get(log.badge) ?? 0) + 1);
           }
+          const breakdown = Array.from(badgeCounts.entries())
+            .map(([badge, count]) => `${count}× ${badge}`)
+            .join(' · ');
+          const leadSummary = executedLogs[0]!.summary;
+          const shortLead =
+            leadSummary.length > 76
+              ? `${leadSummary.slice(0, 73)}…`
+              : leadSummary;
+          pushToast({
+            priority: 'success',
+            category: 'batch_complete',
+            title: `Hoàn tất batch 6 luồng (${executedLogs.length} tác vụ)`,
+            message: `${breakdown} — ${shortLead}`,
+            meta: `${result.durationMs}ms · Dựng ${result.metrics.renderSpeed.speedupFactor}× · ${healthyLanes}/6 làn khỏe`,
+            action: {
+              label: 'Xem Prompt Router',
+              targetTab: 'router',
+            },
+          });
+        } else if (executedLogs.length === 1) {
+          pushToast({
+            priority: 'success',
+            category: 'batch_complete',
+            title: `Hoàn tất nhịp: ${executedLogs[0]!.badge}`,
+            message: executedLogs[0]!.summary,
+            meta: `${result.durationMs}ms · QA ${executedLogs[0]!.auditScore ?? 100}/100`,
+          });
+        } else if (executedLogs.length > 1) {
+          pushToast({
+            priority: 'success',
+            category: 'batch_complete',
+            title: `Hoàn tất ${executedLogs.length} tác vụ đồng thời`,
+            message: executedLogs.map((l) => l.badge).join(' · '),
+            meta: `${result.durationMs}ms · Tốc độ ${result.metrics.renderSpeed.speedupFactor}×`,
+          });
         }
-
-        setStudio(latestStudio);
-        appendAutomationLogs(newLogs);
-
-        if (newLogs.length === 1) {
-          showNotice(`[${newLogs[0]!.badge}] ${newLogs[0]!.summary}`);
-        } else if (newLogs.length > 1) {
-          showNotice(
-            `Chu kỳ tự động đã thực thi ${newLogs.length} tác vụ song song: ${newLogs
-              .map((l) => l.badge)
-              .join(' · ')}.`
-          );
-        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Không thể chạy chu kỳ tự động trên server.';
+        pushToast({
+          priority: 'critical',
+          category: 'system_error',
+          title: 'Lỗi nghiêm trọng chu kỳ tự động',
+          message: msg,
+          meta: 'Hệ thống đã bảo toàn dữ liệu nguyên tử · Thử lại sau khi kiểm tra',
+          dedupeKey: 'cycle-critical-error',
+        });
       } finally {
         runningCycleRef.current = false;
         setIsRunningCycle(false);
       }
     },
-    [studio, automationPolicy, appendAutomationLogs, showNotice]
+    [
+      renderProfile,
+      automationPolicy,
+      applyStudioSnapshot,
+      appendAutomationLogs,
+      showNotice,
+      pushToast,
+    ]
+  );
+
+  const handleRunPrecisionAudit = useCallback(async () => {
+    if (isAuditingQa) return;
+    setIsAuditingQa(true);
+    try {
+      const started = performance.now();
+      const result = await runPrecisionAudit({
+        renderProfile,
+        enforceGate: true,
+      });
+      const elapsedMs = Math.max(1, Math.round(performance.now() - started));
+      if (result.enforcedBlockedJobIds.length > 0) {
+        const freshStudio = await getStudio();
+        applyStudioSnapshot(freshStudio, result.metrics);
+      } else {
+        prevMetricsRef.current = result.metrics;
+        setBackendMetrics(result.metrics);
+      }
+      appendAutomationLogs([
+        {
+          id: `audit-${Date.now()}`,
+          timestamp: result.checkedAt,
+          kind: 'precision_audit',
+          badge: 'KIỂM ĐỊNH 6 CHIỀU',
+          summary: `Đạt ${result.metrics.contentAccuracyPercent}% độ chính xác (${result.metrics.passedJobCount}/${result.metrics.auditedJobCount} thẻ sạch) · Dựng ${result.metrics.renderSpeed.speedupFactor}× (~${result.metrics.renderSpeed.optimizedMinPerEp}p/tập).`,
+          auditScore: result.metrics.contentAccuracyPercent,
+          durationMs: elapsedMs,
+        },
+      ]);
+      if (result.enforcedBlockedJobIds.length > 0) {
+        pushToast({
+          priority: 'critical',
+          category: 'qa_block',
+          title: `Khóa cứng ${result.enforcedBlockedJobIds.length} thẻ vi phạm QA`,
+          message: `Kiểm định 6 chiều đạt ${result.metrics.contentAccuracyPercent}% — các thẻ lỗi đã bị chuyển về Kiểm chứng.`,
+          meta: `${elapsedMs}ms · Khóa cứng 4 luật QA`,
+          action: {
+            label: 'Xem Bảng điều phối',
+            targetTab: 'dispatch',
+          },
+        });
+      } else {
+        pushToast({
+          priority: 'success',
+          category: 'general',
+          title: `Kiểm định 6 chiều đạt ${result.metrics.contentAccuracyPercent}%`,
+          message: `${result.metrics.passedJobCount}/${result.metrics.auditedJobCount} thẻ đạt chuẩn tuyệt đối · Dựng ${result.metrics.renderSpeed.speedupFactor}× (~${result.metrics.renderSpeed.optimizedMinPerEp}p/tập).`,
+          meta: `${elapsedMs}ms · 0 vi phạm luật cứng`,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Lỗi khi chạy kiểm định 6 chiều.';
+      pushToast({
+        priority: 'critical',
+        category: 'system_error',
+        title: 'Lỗi nghiêm trọng bộ kiểm định QA',
+        message: msg,
+        dedupeKey: 'qa-audit-error',
+      });
+    } finally {
+      setIsAuditingQa(false);
+    }
+  }, [
+    isAuditingQa,
+    renderProfile,
+    applyStudioSnapshot,
+    appendAutomationLogs,
+    pushToast,
+  ]);
+
+  const handleChangeRenderProfile = useCallback(
+    (nextProfile: RenderSpeedProfile) => {
+      setRenderProfile(nextProfile);
+      void getBackendEngineMetrics({ renderProfile: nextProfile })
+        .then((metrics) => {
+          prevMetricsRef.current = metrics;
+          setBackendMetrics(metrics);
+          showNotice(
+            `Đã chuyển chế độ dựng sang ${
+              nextProfile === 'turbo_parallel'
+                ? `Turbo 3 làn (${metrics.renderSpeed.speedupFactor}× · ~${metrics.renderSpeed.optimizedMinPerEp}p/tập)`
+                : nextProfile === 'precision_max'
+                  ? `Siêu chính xác (${metrics.renderSpeed.speedupFactor}× · Khóa QA ≥90đ)`
+                  : `Chuẩn (${metrics.renderSpeed.speedupFactor}×)`
+            }.`,
+            'Đổi chế độ dựng'
+          );
+        })
+        .catch(() => {
+          // Keep last metrics snapshot
+        });
+    },
+    [showNotice]
   );
 
   const handleRunSingleAutoPilotStep = useCallback(async () => {
@@ -491,8 +862,83 @@ export function App() {
   }, [executePlannedAutomationCycle]);
 
   const handleRunSmartBatchCycle = useCallback(async () => {
-    await executePlannedAutomationCycle(3);
+    await executePlannedAutomationCycle(6);
   }, [executePlannedAutomationCycle]);
+
+  const handleSaveAgentPromptProfile = useCallback(
+    async (params: {
+      roleKey: RoleKey;
+      systemPrompt: string;
+      outputContract: string;
+      routingStrategy: RoutingStrategy;
+      primaryNextRoleKey: RoleKey;
+      fallbackRoleKey: RoleKey;
+      jevConfidenceThreshold: number;
+      maxAutoRevisions: number;
+      maxRetries: number;
+      temperatureHint: number;
+    }) => {
+      try {
+        const res = await updateAgentPromptProfile(params);
+        setRouterConfig((prev) =>
+          prev ? { ...prev, profiles: res.profiles } : prev
+        );
+        pushToast({
+          priority: 'success',
+          category: 'prompt_saved',
+          title: `Đã lưu Prompt Router · ${params.roleKey}`,
+          message: `Cập nhật lên phiên bản v${res.profile.version} (ngưỡng Jev ≥ ${params.jevConfidenceThreshold.toFixed(2)}, khóa cứng 4 luật QA).`,
+        });
+      } catch (err) {
+        pushToast({
+          priority: 'critical',
+          category: 'system_error',
+          title: 'Lỗi lưu hồ sơ Prompt Router',
+          message:
+            err instanceof Error ? err.message : 'Không thể lưu cấu hình Prompt.',
+        });
+        throw err;
+      }
+    },
+    [pushToast]
+  );
+
+  const handleResetPromptRouterDefaults = useCallback(
+    async (roleKey?: RoleKey) => {
+      const res = await resetPromptRouterDefaults({ roleKey });
+      const freshConfig = await getPromptRouterConfig().catch(() => null);
+      if (freshConfig) {
+        setRouterConfig(freshConfig);
+      } else {
+        setRouterConfig((prev) =>
+          prev ? { ...prev, profiles: res.profiles } : prev
+        );
+      }
+      showNotice(
+        roleKey
+          ? `Đã khôi phục Prompt mặc định và mạch sức khỏe cho ghế ${roleKey}.`
+          : `Đã khôi phục mặc định toàn bộ ${res.resetCount} ghế AI và đặt lại mạch 6 làn.`
+      );
+    },
+    [showNotice]
+  );
+
+  const handleSimulatePromptRoute = useCallback(
+    async (params: {
+      jobId?: string | null;
+      title: string;
+      detail: string;
+      episodeNumber?: number | null;
+      language: 'en' | 'vi';
+      sourceRoleKey?: RoleKey | null;
+      revisionCount: number;
+      faultPreset: SimulationFaultPreset;
+      renderProfile: RenderSpeedProfile;
+    }) => {
+      return simulatePromptRoute(params);
+    },
+    []
+  );
 
   // Continuous Auto-Pilot interval respects automationPolicy.tickIntervalSec
   useEffect(() => {
@@ -632,17 +1078,15 @@ export function App() {
         />
       </SlideDrawer>
 
-      {notice && (
-        <div className="pointer-events-none fixed right-4 bottom-5 z-40 max-w-sm">
-          <div
-            role="status"
-            aria-live="polite"
-            className="pointer-events-auto rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
-          >
-            {notice}
-          </div>
-        </div>
-      )}
+      <PriorityToastStack
+        toasts={toasts}
+        onDismiss={handleDismissToast}
+        onClearAll={handleClearAllToasts}
+        onPauseChange={(paused) => {
+          isToastPausedRef.current = paused;
+        }}
+        onTriggerAction={handleTriggerToastAction}
+      />
 
       <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
         {isLoading ? (
@@ -660,9 +1104,14 @@ export function App() {
               queuedJobs={grouped.queued}
               isAutoPilotActive={isAutoPilotActive}
               isRunningCycle={isRunningCycle}
+              isAuditingQa={isAuditingQa}
+              renderProfile={renderProfile}
+              backendMetrics={backendMetrics}
               automationPolicy={automationPolicy}
               automationLog={automationLog}
               onChangeAutomationPolicy={handleChangeAutomationPolicy}
+              onChangeRenderProfile={handleChangeRenderProfile}
+              onRunPrecisionAudit={() => void handleRunPrecisionAudit()}
               onToggleAutoPilot={() => setIsAutoPilotActive((prev) => !prev)}
               onRunSingleAutoPilotStep={() =>
                 void handleRunSingleAutoPilotStep()
@@ -678,6 +1127,7 @@ export function App() {
                 setActiveTab('dispatch');
               }}
               onOpenVault={() => setActiveTab('videos')}
+              isDark={isDark}
             />
 
             <OfficeFloorPlan
@@ -705,6 +1155,28 @@ export function App() {
               onOpenFullVault={() => setActiveTab('videos')}
             />
           </div>
+        ) : activeTab === 'router' ? (
+          <PromptRouterStudio
+            departments={routerConfig?.departments ?? []}
+            guardrails={routerConfig?.guardrails ?? []}
+            profiles={routerConfig?.profiles ?? []}
+            multiThreadHealth={
+              routerConfig?.multiThreadHealth ??
+              backendMetrics?.multiThreadHealth ??
+              null
+            }
+            backendMetrics={backendMetrics}
+            jobs={jobs}
+            renderProfile={renderProfile}
+            isLoadingConfig={isLoadingRouterConfig}
+            isRunningCycle={isRunningCycle}
+            isAuditingQa={isAuditingQa}
+            onSaveProfile={handleSaveAgentPromptProfile}
+            onResetDefaults={handleResetPromptRouterDefaults}
+            onRunSimulation={handleSimulatePromptRoute}
+            onRunSixLaneWave={handleRunSmartBatchCycle}
+            onRunPrecisionAudit={handleRunPrecisionAudit}
+          />
         ) : activeTab === 'videos' ? (
           <VideoVault videos={videos} />
         ) : activeTab === 'dispatch' ? (

@@ -28,6 +28,8 @@ import {
   type RoleKey,
 } from '../types/studio';
 import { formatShortDateVi, validateStudioPolicy } from '../utils/studioLogic';
+import { extractGoogleDriveFileId } from '../utils/videoPreview';
+import { InSpaceVideoPlayer } from './InSpaceVideoPlayer';
 import { PopupModal, SlideDrawer } from './SlideDrawer';
 
 const FIELDS = actionFields<typeof Actions>();
@@ -768,6 +770,21 @@ export function BossDesk({
                   </div>
 
                   <div className="space-y-2.5 p-3.5">
+                    {art.type === 'video' && (
+                      <InSpaceVideoPlayer
+                        compact
+                        video={{
+                          id: `art-${art.id}`,
+                          episodeNumber: inspectingJob?.episodeNumber ?? 1,
+                          title: art.label,
+                          driveFileId:
+                            extractGoogleDriveFileId(null, art.url) ?? art.id,
+                          driveUrl: art.url,
+                          durationSec: art.previewDurationSec ?? 2000,
+                          loudnessLufs: -17.1,
+                        }}
+                      />
+                    )}
                     {art.type === 'audio_preview' && (
                       <audio
                         controls

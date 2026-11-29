@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as schema from "./schema";
+import { DEFAULT_AGENT_PROMPT_PROFILES } from "./promptRouter";
 
 type Row = Record<string, any>;
 
@@ -142,6 +143,19 @@ const TABLE_DEFAULTS = new Map<any, () => Row>([
       completedAt: null,
       jobId: null,
       createdAt: new Date(),
+      updatedAt: new Date(),
+    }),
+  ],
+  [
+    schema.agentPromptProfiles,
+    () => ({
+      version: 1,
+      routingStrategy: "fixed_handoff",
+      jevConfidenceThreshold: 0.85,
+      maxAutoRevisions: 1,
+      maxRetries: 2,
+      temperatureHint: 0.3,
+      strictQaLocked: true,
       updatedAt: new Date(),
     }),
   ],
@@ -856,5 +870,34 @@ export async function ensureProductionDatabaseReady(
         updatedAt: new Date(1795907900000),
       },
     ]);
+  }
+
+  // v7: Seed durable per-department & per-agent Prompt Router profiles (9 seats)
+  const existingProfiles = await studioDb
+    .select()
+    .from(schema.agentPromptProfiles);
+  if (existingProfiles.length === 0) {
+    const seedProfiles = Object.values(DEFAULT_AGENT_PROMPT_PROFILES).map(
+      (p) => ({
+        roleKey: p.roleKey,
+        departmentKey: p.departmentKey,
+        seatName: p.seatName,
+        agentName: p.agentName,
+        modelRoute: p.modelRoute,
+        version: p.version,
+        systemPrompt: p.systemPrompt,
+        outputContract: p.outputContract,
+        routingStrategy: p.routingStrategy,
+        primaryNextRoleKey: p.primaryNextRoleKey,
+        fallbackRoleKey: p.fallbackRoleKey,
+        jevConfidenceThreshold: p.jevConfidenceThreshold,
+        maxAutoRevisions: p.maxAutoRevisions,
+        maxRetries: p.maxRetries,
+        temperatureHint: p.temperatureHint,
+        strictQaLocked: true,
+        updatedAt: new Date(p.updatedAt),
+      }),
+    );
+    await studioDb.insert(schema.agentPromptProfiles).values(seedProfiles);
   }
 }

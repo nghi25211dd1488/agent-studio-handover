@@ -109,12 +109,22 @@ export type PlannedAutomationAction =
       reason: string;
     };
 
+export type AutomationLogKind =
+  | PlannedAutomationAction['kind']
+  | 'precision_audit'
+  | 'turbo_render_step'
+  | 'qa_blocked'
+  | 'auto_revise_round_1'
+  | 'self_heal_recovery';
+
 export interface AutomationLogEntry {
   id: string;
   timestamp: string;
-  kind: PlannedAutomationAction['kind'];
+  kind: AutomationLogKind;
   badge: string;
   summary: string;
+  auditScore?: number | null;
+  durationMs?: number;
 }
 
 export interface DepartmentFlowStage {

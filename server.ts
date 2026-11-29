@@ -10,10 +10,16 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "2mb" }));
 
-  // 15-action RPC endpoint preserving exact @hatch/space-sdk action contract
+  // RPC endpoint preserving exact @hatch/space-sdk 15+3 action contract
   app.post("/api/actions/:actionName", async (req, res) => {
     const { actionName } = req.params;
-    const actionDef = (actions as Record<string, any>)[actionName];
+    const isAllowedAction = Object.prototype.hasOwnProperty.call(
+      actions,
+      actionName
+    );
+    const actionDef = isAllowedAction
+      ? (actions as Record<string, any>)[actionName]
+      : undefined;
 
     if (!actionDef || typeof actionDef.handler !== "function") {
       res.status(404).json({ error: `Action "${actionName}" không tồn tại.` });
@@ -21,10 +27,13 @@ async function startServer() {
     }
 
     try {
-      const input = req.body && "input" in req.body ? req.body.input : req.body;
+      const input =
+        req.body && typeof req.body === "object" && "input" in req.body
+          ? req.body.input
+          : req.body ?? {};
       const data = await actionDef.handler(input, appCtx);
       res.json({ data });
-    } catch (err: any) {
+    } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Lỗi thực thi action trên server.";
       res.status(400).json({ error: message });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -8,10 +8,9 @@ import {
   Film,
   Filter,
   HardDrive,
-  Pause,
   Play,
   Search,
-  Sparkles,
+  Tv2,
   Volume2,
 } from 'lucide-react';
 import {
@@ -21,6 +20,7 @@ import {
 } from '../data/studioData';
 import type { VideoEntry } from '../types/studio';
 import { formatShortDateVi, normalizeSearchVi } from '../utils/studioLogic';
+import { InSpaceVideoPlayer } from './InSpaceVideoPlayer';
 import { PopupModal } from './SlideDrawer';
 
 interface VideoVaultProps {
@@ -75,10 +75,10 @@ export function VideoVault({
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<VideoSortKey>('episode-asc');
-  const [previewVideo, setPreviewVideo] = useState<VideoEntry | null>(null);
-  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
-  const [previewProgressSec, setPreviewProgressSec] = useState(0);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(() =>
+    !compact && videos.length > 0 ? videos[0]!.id : null
+  );
+  const [isCinemaModalOpen, setIsCinemaModalOpen] = useState(false);
 
   const aggregateStats = useMemo(() => {
     let totalDurationSec = 0;
@@ -153,6 +153,23 @@ export function VideoVault({
 
   const visibleVideos = compact ? filteredVideos.slice(0, 4) : filteredVideos;
 
+  // Auto-select first video in full-page Video Vault mode for immediate in-space viewing
+  useEffect(() => {
+    if (!compact && !activeVideoId && videos.length > 0) {
+      setActiveVideoId(videos[0]!.id);
+    }
+  }, [compact, activeVideoId, videos]);
+
+  const activeVideo = useMemo(
+    () => videos.find((v) => v.id === activeVideoId) ?? null,
+    [videos, activeVideoId]
+  );
+
+  const handleOpenInSpacePreview = (video: VideoEntry) => {
+    setActiveVideoId(video.id);
+    setIsCinemaModalOpen(false);
+  };
+
   const handleCopyLink = async (video: VideoEntry) => {
     try {
       await navigator.clipboard.writeText(video.driveUrl);
@@ -164,72 +181,6 @@ export function VideoVault({
       // Ignore clipboard restrictions
     }
   };
-
-  const stopAmbientAudio = () => {
-    setIsPlayingPreview(false);
-    if (audioCtxRef.current) {
-      try {
-        void audioCtxRef.current.close();
-      } catch {
-        // ignore
-      }
-      audioCtxRef.current = null;
-    }
-  };
-
-  const toggleAmbientAudioPreview = () => {
-    if (isPlayingPreview) {
-      stopAmbientAudio();
-      return;
-    }
-    setIsPlayingPreview(true);
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        const osc1 = ctx.createOscillator();
-        const osc2 = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc1.type = 'sine';
-        osc1.frequency.value = 110;
-        osc2.type = 'triangle';
-        osc2.frequency.value = 164.81;
-        gain.gain.value = 0.025;
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(ctx.destination);
-        osc1.start();
-        osc2.start();
-        audioCtxRef.current = ctx;
-      }
-    } catch {
-      // Optional in headless mode
-    }
-  };
-
-  useEffect(() => {
-    if (!isPlayingPreview || !previewVideo) return;
-    const maxDur = previewVideo.durationSec ?? 2000;
-    const timer = window.setInterval(() => {
-      setPreviewProgressSec((prev) => (prev + 5 >= maxDur ? 0 : prev + 5));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [isPlayingPreview, previewVideo]);
-
-  useEffect(() => {
-    return () => {
-      if (audioCtxRef.current) {
-        try {
-          void audioCtxRef.current.close();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, []);
 
   return (
     <section
@@ -249,10 +200,10 @@ export function VideoVault({
               id="heading-khu-videos"
               className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-50"
             >
-              Kho Video &amp; Google Drive
+              Kho Video &amp; Phòng chiếu nội bộ
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Danh sách tập phim hoàn thiện đã tải lên Google Drive · Xem thử, lọc theo trụ cột nội dung &amp; thống kê dung lượng
+              Xem thử trực tiếp ngay trong không gian (Phòng chiếu Studio · Drive nhúng · MP4 cục bộ), lọc theo trụ cột &amp; kiểm tra LUFS
             </p>
           </div>
         </div>
@@ -485,12 +436,27 @@ export function VideoVault({
         </div>
       ) : (
         <>
+          {/* Inline In-Space Cinema Theater (opens right inside the page when any video is previewed) */}
+          {activeVideo && !isCinemaModalOpen && (
+            <div data-testid="inline-video-theater" className="space-y-2">
+              <InSpaceVideoPlayer
+                video={activeVideo}
+                playlist={filteredVideos.length > 0 ? filteredVideos : videos}
+                onSelectVideo={(next) => setActiveVideoId(next.id)}
+                onClose={() => setActiveVideoId(null)}
+                isExpanded={false}
+                onToggleExpand={() => setIsCinemaModalOpen(true)}
+              />
+            </div>
+          )}
+
           <div
             data-testid="video-vault-grid"
             className="grid grid-cols-1 gap-4 md:grid-cols-2"
           >
             {visibleVideos.map((video) => {
               const isCopied = copiedId === video.id;
+              const isActiveInTheater = activeVideo?.id === video.id;
               const pillar = getEpisodeContentPillar(
                 video.episodeNumber,
                 video.title
@@ -499,7 +465,11 @@ export function VideoVault({
                 <article
                   key={video.id}
                   data-testid={`video-card-${video.episodeNumber}`}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-2xs transition-shadow hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
+                  className={`flex flex-col justify-between rounded-xl border bg-white p-5 shadow-2xs transition-all hover:shadow-md dark:bg-slate-900 ${
+                    isActiveInTheater
+                      ? 'border-sky-500 ring-2 ring-sky-500/20 dark:border-sky-400'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -586,31 +556,26 @@ export function VideoVault({
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
                     <button
                       type="button"
-                      onClick={() => {
-                        stopAmbientAudio();
-                        setPreviewProgressSec(0);
-                        setPreviewVideo(video);
-                      }}
+                      onClick={() => handleOpenInSpacePreview(video)}
                       data-testid={`video-preview-btn-${video.episodeNumber}`}
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                        isActiveInTheater
+                          ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                          : 'bg-[#1E3A5F] text-white hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500'
+                      }`}
                     >
-                      <Play
-                        className="h-3.5 w-3.5 text-[#1E3A5F] dark:text-sky-400"
-                        aria-hidden="true"
-                      />
-                      <span>Xem thử</span>
+                      {isActiveInTheater ? (
+                        <>
+                          <Tv2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Đang mở trong phòng chiếu</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Xem ngay trong không gian</span>
+                        </>
+                      )}
                     </button>
-
-                    <a
-                      href={video.driveUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid={`video-drive-link-${video.episodeNumber}`}
-                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Mở trên Drive</span>
-                    </a>
 
                     <button
                       type="button"
@@ -633,6 +598,18 @@ export function VideoVault({
                         </>
                       )}
                     </button>
+
+                    <a
+                      href={video.driveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`video-drive-link-${video.episodeNumber}`}
+                      title="Mở tệp gốc trên Google Drive (tùy chọn)"
+                      className="inline-flex h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Drive</span>
+                    </a>
                   </div>
                 </article>
               );
@@ -704,24 +681,20 @@ export function VideoVault({
                             <div className="flex items-center gap-3">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  stopAmbientAudio();
-                                  setPreviewProgressSec(0);
-                                  setPreviewVideo(video);
-                                }}
-                                className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:text-[#1E3A5F] dark:text-slate-200 dark:hover:text-sky-400"
+                                onClick={() => handleOpenInSpacePreview(video)}
+                                className="inline-flex items-center gap-1 font-semibold text-[#1E3A5F] hover:underline dark:text-sky-400"
                               >
                                 <Play className="h-3 w-3" aria-hidden="true" />
-                                <span>Xem thử</span>
+                                <span>Xem ngay</span>
                               </button>
                               <a
                                 href={video.driveUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 data-testid={`video-table-drive-link-${video.episodeNumber}`}
-                                className="inline-flex items-center gap-1 font-semibold text-[#1E3A5F] underline hover:no-underline dark:text-sky-400"
+                                className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                               >
-                                <span>Mở Drive</span>
+                                <span>Drive</span>
                                 <ExternalLink
                                   className="h-3 w-3"
                                   aria-hidden="true"
@@ -740,126 +713,27 @@ export function VideoVault({
         </>
       )}
 
-      {/* Video Preview Modal */}
+      {/* Expanded Widescreen Cinema Modal (when user clicks Maximize on the inline player) */}
       <PopupModal
-        isOpen={Boolean(previewVideo)}
-        onClose={() => {
-          stopAmbientAudio();
-          setPreviewVideo(null);
-        }}
+        isOpen={Boolean(activeVideo && isCinemaModalOpen)}
+        onClose={() => setIsCinemaModalOpen(false)}
         title={
-          previewVideo
-            ? `Xem thử Tập #${String(previewVideo.episodeNumber).padStart(3, '0')} — ${previewVideo.title}`
-            : 'Xem thử Video'
+          activeVideo
+            ? `Phòng chiếu Tập #${String(activeVideo.episodeNumber).padStart(3, '0')} — ${activeVideo.title}`
+            : 'Phòng chiếu Video'
         }
-        subtitle="Bản xem thử nhanh âm thanh & thông số kỹ thuật trước khi mở tệp gốc trên Google Drive"
-        maxWidthClass="max-w-2xl"
+        subtitle="Xem thử trực tiếp ngay trong Agent Studio · Hỗ trợ Phòng chiếu Studio, Drive nhúng và MP4 cục bộ"
+        maxWidthClass="max-w-4xl"
         testId="video-preview-modal"
       >
-        {previewVideo && (
-          <div className="space-y-4">
-            <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-gradient-to-br from-slate-950 via-[#0f1f38] to-slate-900 p-6 text-white shadow-inner">
-              <div className="flex items-center justify-between gap-2 text-xs text-sky-200/90">
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-white/10 px-2.5 py-1 font-mono font-semibold">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                  <span>
-                    Boring History for Sleep · Tập{' '}
-                    {String(previewVideo.episodeNumber).padStart(3, '0')}
-                  </span>
-                </span>
-                <span className="font-mono text-[11px] text-emerald-300">
-                  George (eleven_v4) · {previewVideo.loudnessLufs ?? -17.1} LUFS
-                </span>
-              </div>
-
-              <div className="my-6 space-y-2 text-center">
-                <span className="inline-block rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-0.5 text-[11px] font-medium text-amber-200">
-                  {
-                    getEpisodeContentPillar(
-                      previewVideo.episodeNumber,
-                      previewVideo.title
-                    ).label
-                  }
-                </span>
-                <h3 className="text-base font-bold tracking-tight text-white sm:text-lg">
-                  {previewVideo.title}
-                </h3>
-                <p className="mx-auto max-w-lg text-xs leading-relaxed text-slate-300 italic">
-                  “Close your eyes and let the quiet rhythm of the ancient workshop settle around you — warm candlelight, steady hand-tools, and the slow passage of an ordinary historical evening…”
-                </p>
-              </div>
-
-              <div className="space-y-2 rounded-lg bg-slate-950/70 p-3 backdrop-blur-xs">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    data-testid="btn-toggle-preview-playback"
-                    onClick={toggleAmbientAudioPreview}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white transition-colors hover:bg-sky-400"
-                  >
-                    {isPlayingPreview ? (
-                      <Pause className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-
-                  <div className="flex-1 space-y-1">
-                    <input
-                      type="range"
-                      min={0}
-                      max={previewVideo.durationSec ?? 2000}
-                      value={previewProgressSec}
-                      onChange={(e) =>
-                        setPreviewProgressSec(Number(e.target.value))
-                      }
-                      aria-label="Thanh tua thời gian xem thử"
-                      className="h-1.5 w-full cursor-pointer accent-sky-400"
-                    />
-                    <div className="flex justify-between font-mono text-[10px] text-slate-400 tabular-nums">
-                      <span>{formatDurationVi(previewProgressSec)}</span>
-                      <span>
-                        {formatDurationVi(previewVideo.durationSec ?? 2000)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
-              <div>
-                <div className="text-[10px] text-slate-500">Thời lượng</div>
-                <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {formatDurationVi(previewVideo.durationSec)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-500">Dung lượng tệp</div>
-                <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {formatSizeMb(previewVideo.sizeBytes)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-500">Mã Drive</div>
-                <div className="truncate font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {previewVideo.driveFileId}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <a
-                href={previewVideo.driveUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-4 text-xs font-semibold text-white hover:bg-[#162d4b] dark:bg-sky-600 dark:hover:bg-sky-500"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Mở tệp MP4 gốc trên Google Drive</span>
-              </a>
-            </div>
-          </div>
+        {activeVideo && (
+          <InSpaceVideoPlayer
+            video={activeVideo}
+            playlist={filteredVideos.length > 0 ? filteredVideos : videos}
+            onSelectVideo={(next) => setActiveVideoId(next.id)}
+            isExpanded
+            onToggleExpand={() => setIsCinemaModalOpen(false)}
+          />
         )}
       </PopupModal>
     </section>
