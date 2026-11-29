@@ -1,8 +1,14 @@
 import { z } from "zod";
+import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 export { z };
 
+export type SpaceDb<TSchema extends Record<string, unknown> = Record<string, unknown>> =
+  BaseSQLiteDatabase<"async", any, TSchema> & {
+    batch: (queries: readonly any[]) => Promise<any[]>;
+  };
+
 export interface Ctx {
-  db: <TSchema = any>() => any;
+  db: <TSchema extends Record<string, unknown> = Record<string, unknown>>() => SpaceDb<TSchema>;
   invalidateQueries: () => void;
   user?: { id: string; name?: string };
 }
@@ -21,24 +27,23 @@ export type ActionsModule = Record<string, ActionDefinition<any, any, any>>;
 
 export function defineAction<
   TReqSchema extends z.ZodTypeAny,
-  TResSchema extends z.ZodTypeAny,
-  TCtx = Ctx
+  TResSchema extends z.ZodTypeAny
 >(config: {
   description?: string;
   request: TReqSchema;
   response: TResSchema;
   handler: (
-    ctx: TCtx,
+    ctx: Ctx,
     args: z.infer<TReqSchema>
   ) => Promise<z.infer<TResSchema>>;
-}): ActionDefinition<z.infer<TReqSchema>, z.infer<TResSchema>, TCtx>;
-export function defineAction<TOutput, TCtx = Ctx>(
-  handler: (ctx: TCtx) => Promise<TOutput>
-): ActionDefinition<void, TOutput, TCtx>;
-export function defineAction<TSchema extends z.ZodTypeAny, TOutput, TCtx = Ctx>(
+}): ActionDefinition<z.input<TReqSchema>, z.infer<TResSchema>, Ctx>;
+export function defineAction<TOutput>(
+  handler: (ctx: Ctx) => Promise<TOutput>
+): ActionDefinition<void, TOutput, Ctx>;
+export function defineAction<TSchema extends z.ZodTypeAny, TOutput>(
   schema: TSchema,
-  handler: (input: z.infer<TSchema>, ctx: TCtx) => Promise<TOutput>
-): ActionDefinition<z.infer<TSchema>, TOutput, TCtx>;
+  handler: (input: z.infer<TSchema>, ctx: Ctx) => Promise<TOutput>
+): ActionDefinition<z.infer<TSchema>, TOutput, Ctx>;
 export function defineAction(
   arg1: any,
   arg2?: any

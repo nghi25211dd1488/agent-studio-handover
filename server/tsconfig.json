@@ -11,5 +11,6 @@
       "@hatch/space-sdk/fields": ["./shared/space-sdk/fields.ts"]
     }
   },
-  "include": ["src", "../shared"]
+  "include": ["src", "../shared"],
+  "exclude": ["src/**/*.test.ts"]
 }

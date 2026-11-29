@@ -194,8 +194,12 @@ export function OfficeScene3D({
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
+    const computeFov = (w: number, h: number) => {
+      const aspect = w / Math.max(h, 1);
+      return aspect < 1.15 ? 50 : 39;
+    };
     const camera = new THREE.PerspectiveCamera(
-      39,
+      computeFov(initialWidth, initialHeight),
       initialWidth / initialHeight,
       0.2,
       60
@@ -492,9 +496,11 @@ export function OfficeScene3D({
     const resizeObserver = new ResizeObserver(() => {
       const w = Math.max(container.clientWidth, 300);
       const h = Math.max(container.clientHeight, 320);
+      camera.fov = computeFov(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderer.render(scene, camera);
     });
     resizeObserver.observe(container);
 
@@ -918,11 +924,11 @@ export function OfficeScene3D({
               aria-label={`Chọn bàn ${seat.name} (${statusText})`}
               data-testid={`scene-nameplate-${seat.roleKey}`}
               style={{ opacity: 0, left: 0, top: 0 }}
-              className={`pointer-events-auto absolute flex flex-col items-start gap-0.5 rounded-md border px-1.5 py-0.5 text-left shadow-2xs transition-colors ${
+              className={`pointer-events-auto absolute flex min-h-0 flex-col items-start justify-center gap-0.5 rounded-md border px-2 py-1 text-left shadow-2xs transition-colors ${
                 isSelected
                   ? 'z-30 max-w-[220px] border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-md dark:border-sky-400 dark:bg-sky-600'
                   : isCompactLabels
-                    ? 'z-10 max-w-[115px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
+                    ? 'z-10 max-w-[118px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
                     : 'z-10 max-w-[180px] border-slate-300/90 bg-white/95 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
               }`}
             >

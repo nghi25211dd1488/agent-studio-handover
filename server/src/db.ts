@@ -32,7 +32,7 @@ function normalizeRowValues(row: Row): Row {
   return out;
 }
 
-const TABLE_DEFAULTS: Map<any, () => Row> = new Map([
+const TABLE_DEFAULTS = new Map<any, () => Row>([
   [
     schema.jobs,
     () => ({
